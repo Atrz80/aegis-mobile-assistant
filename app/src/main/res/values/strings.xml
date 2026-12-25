@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AEGIS</string>
+    <string name="avatar_description">AEGIS avatar face</string>
+    <string name="search_memory">Search memory</string>
+    <string name="debug_mode">Debug mode (event log)</string>
 </resources>

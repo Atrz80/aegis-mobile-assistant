@@ -5,16 +5,24 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Reschedule local reminders after reboot (normal permission). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Optional: avatar face over other apps. User must grant it manually
          in system settings; without it the avatar shows in-app only. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <application android:label="@string/app_name" android:theme="@android:style/Theme.Material.Light">
+    <application android:label="@string/app_name" android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher" android:theme="@android:style/Theme.Material.Light">
         <activity android:name=".android.MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver android:name=".android.ReminderReceiver" android:exported="false" />
+        <receiver android:name=".android.BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
         <service android:name=".android.AegisService"
             android:foregroundServiceType="microphone"
             android:exported="false" />

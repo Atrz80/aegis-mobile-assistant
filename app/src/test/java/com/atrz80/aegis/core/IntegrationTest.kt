@@ -28,7 +28,7 @@ class IntegrationTest {
     ): ParsedCommand {
         val cmd = CommandParser.parse(heard)
         when (cmd.type) {
-            CommandType.REMEMBER, CommandType.NOTE, CommandType.REMIND ->
+            CommandType.REMEMBER, CommandType.NOTE, CommandType.REMIND, CommandType.SEARCH, CommandType.STATUS ->
                 memory.remember(cmd.type.name.lowercase(), cmd.text)
             CommandType.DELEGATE -> {
                 val task = queue.enqueue(cmd.text, nowMillis = 42L)
