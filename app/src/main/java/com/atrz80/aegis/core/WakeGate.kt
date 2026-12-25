@@ -69,6 +69,20 @@ class WakeGate(
 
     fun inCooldown(nowMillis: Long): Boolean = nowMillis < cooldownUntilMillis
 
+    /**
+     * Milliseconds until the cooldown ends (0 when not cooling down).
+     * The service must not start a burst before this elapses: a burst
+     * started inside the cooldown would consume a legitimate next
+     * command only for [decide] to discard it as IGNORE_COOLDOWN.
+     * That is exactly what happened on the emulator — the "Guardado."
+     * watchdog (~1.5 s) plus the burst pause (~1 s) reopened the mic
+     * at ~2.5 s, inside the 3 s cooldown, so the search command was
+     * eaten, its read-back never spoken, and the following echo was
+     * then accepted as a fresh clear command and re-stored.
+     */
+    fun millisUntilCooldownEnd(nowMillis: Long): Long =
+        if (inCooldown(nowMillis)) cooldownUntilMillis - nowMillis else 0L
+
     /** Forget all gate state (service restart / explicit stop). */
     fun reset() {
         followUpUntilMillis = Long.MIN_VALUE
