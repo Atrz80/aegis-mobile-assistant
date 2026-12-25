@@ -5,7 +5,7 @@
   `AegisTask`, `TaskBridge` (`FileQueueBridge`, `HttpBridge`). Unit-tested on the JVM.
 - `android/` — `MainActivity` (plain programmatic UI, no framework),
   `AegisService` (foreground service, burst listening via `SpeechRecognizer`),
-  `MemoryStore` (SQLite), `AegisNotificationListener` (optional).
+  `MemoryStore` (SQLite).
 
 ## Why bursts, not always-on
 Android background microphone access is restricted, foreground services must
