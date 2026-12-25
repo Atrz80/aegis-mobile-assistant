@@ -14,8 +14,8 @@ data class StoredTask(val id: Long, val text: String, val createdAtMillis: Long,
  * Local-only memory and task persistence (SQLite). Nothing leaves the phone
  * from here; dispatch happens only through an explicitly configured bridge.
  */
-class MemoryStore(context: Context) :
-    SQLiteOpenHelper(context, "aegis.db", null, 2) {
+class MemoryStore(context: Context, dbName: String? = "aegis.db") :
+    SQLiteOpenHelper(context, dbName, null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -42,7 +42,7 @@ class MemoryStore(context: Context) :
         // Bounded storage: prune oldest beyond the cap.
         writableDatabase.execSQL(
             "DELETE FROM memory WHERE id IN (SELECT id FROM memory ORDER BY id ASC LIMIT " +
-                "MAX(0, (SELECT COUNT(*) FROM memory) - ${'$'}{Limits.MAX_MEMORY_ENTRIES}))"
+                "MAX(0, (SELECT COUNT(*) FROM memory) - ${Limits.MAX_MEMORY_ENTRIES}))"
         )
         return id
     }
@@ -108,7 +108,7 @@ class MemoryStore(context: Context) :
         // Prune oldest finished tasks beyond the cap; never drop QUEUED ones.
         writableDatabase.execSQL(
             "DELETE FROM tasks WHERE id IN (SELECT id FROM tasks WHERE status != 'QUEUED' " +
-                "ORDER BY id ASC LIMIT MAX(0, (SELECT COUNT(*) FROM tasks) - ${'$'}{Limits.MAX_STORED_TASKS}))"
+                "ORDER BY id ASC LIMIT MAX(0, (SELECT COUNT(*) FROM tasks) - ${Limits.MAX_STORED_TASKS}))"
         )
         return id
     }
