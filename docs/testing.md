@@ -133,7 +133,14 @@ whose TTS engine never reports done. The virtualised emulator lane
 covers it end to end (`ttsEchoPartialStormAndErrorsDoNotRetrigger`:
 partial storm, echo read-back, errors 11/7, then a real command must
 land exactly once); core tests simulate the same with fake STT/TTS
-and injected time.
+and injected time. One timing trap that lane caught: the short
+"Guardado." watchdog (~1.5 s) plus the burst pause (~1 s) reopened
+the mic inside the wake gate's 3 s cooldown, so the next real
+command was consumed and discarded as IGNORE_COOLDOWN — and with
+the search read-back never spoken, its echo matched no spoken line
+and re-stored itself. Bursts are now deferred until the cooldown
+ends (`WakeGate.millisUntilCooldownEnd`, enforced in both
+`scheduleNextBurst` and `startBurst`) instead of being consumed.
 
 **Avatar overlay**
 
