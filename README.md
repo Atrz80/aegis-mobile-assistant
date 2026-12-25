@@ -51,8 +51,6 @@ magic. See [docs/bridge-options.md](docs/bridge-options.md):
               └── DELEGATE ──► task queue (SQLite) ──► TaskBridge
                                                         ├── FileQueueBridge (default)
                                                         └── HttpBridge (your endpoint)
- optional: AegisNotificationListener (off until user grants access;
-           stores app + title only, locally)
 ```
 
 Details: [docs/architecture.md](docs/architecture.md) ·
