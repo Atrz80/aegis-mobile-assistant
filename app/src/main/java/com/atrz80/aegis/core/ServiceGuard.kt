@@ -42,6 +42,22 @@ object ServiceGuard {
         ERROR_LANGUAGE_UNAVAILABLE,
     )
 
+    /**
+     * Quick retry for transient recogniser disconnects (error 11,
+     * seen repeatedly on device): retry after a short fixed delay for
+     * the first [QUICK_RETRY_LIMIT] consecutive disconnects instead of
+     * backing off into a long silent gap. Returns null when the error
+     * is not quick-retryable or the limit is exhausted (normal backoff
+     * then applies via [extraPauseMs] + BurstPolicy).
+     */
+    const val QUICK_RETRY_LIMIT = 3
+    const val QUICK_RETRY_DELAY_MS = 800L
+
+    fun quickRetryDelayMs(error: Int, consecutiveSameError: Int): Long? =
+        if (error == ERROR_SERVER_DISCONNECTED &&
+            consecutiveSameError in 1..QUICK_RETRY_LIMIT
+        ) QUICK_RETRY_DELAY_MS else null
+
     /** Busy/too-many-requests need a longer pause than a plain no-match. */
     fun extraPauseMs(error: Int): Long = when (error) {
         ERROR_RECOGNIZER_BUSY, ERROR_TOO_MANY_REQUESTS -> 5_000L
