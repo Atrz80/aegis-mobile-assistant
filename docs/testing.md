@@ -1,7 +1,8 @@
 # Testing pyramid and gate
 
 AEGIS must pass this gate before any build is handed over as "ready".
-Runtime dependencies stay **zero**; every library below is test-only.
+Runtime dependencies: Vosk offline STT only (models downloaded on
+demand, see docs/offline-speech.md); every library below is test-only.
 
 | Layer | Tool | Runs | Covers |
 |---|---|---|---|
@@ -123,3 +124,16 @@ regressions for every on-device surprise, keep the emulator job green,
 inspect the screenshot artifacts, and only then hand a build over.
 The owner is the final acceptance check on the real Pixel, not the
 test harness.
+
+## Offline speech (Vosk + Sherpa seam)
+
+`OfflineSpeechTest` covers the model catalog/licences, engine policy
+(Vosk offline first, platform STT fallback), wake phrases
+(aegis/oye aegis/ok aegis), Vosk JSON parsing into WakeGate +
+CommandParser, PCM16/AudioRecord frame math, zip-slip guard, fake
+wake engine and download progress. The emulator gate still runs the
+virtualised voice environment on fake STT/TTS: no model download, no
+microphone, no owner voice. Real Vosk quality/battery on the Pixel
+is a device check via the debug log (`engine=vosk-offline`).
+Sherpa-ONNX KWS is a documented seam, not a shipped engine
+(docs/offline-speech.md).
