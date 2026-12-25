@@ -23,6 +23,10 @@ object ReminderScheduler {
     private const val CHANNEL = "aegis-reminders"
 
     fun schedule(context: Context, id: Long, text: String, dueAtMillis: Long) {
+        runCatching { scheduleUnsafe(context, id, text, dueAtMillis) }
+    }
+
+    private fun scheduleUnsafe(context: Context, id: Long, text: String, dueAtMillis: Long) {
         if (dueAtMillis <= System.currentTimeMillis()) return
         val alarms = context.getSystemService(AlarmManager::class.java) ?: return
         val intent = Intent(context, ReminderReceiver::class.java)
@@ -38,11 +42,17 @@ object ReminderScheduler {
     }
 
     fun rescheduleAll(context: Context) {
-        val store = MemoryStore(context)
-        store.pendingReminders().forEach { schedule(context, it.id, it.text, it.dueAtMillis ?: 0L) }
+        runCatching {
+            MemoryStore(context).pendingReminders()
+                .forEach { schedule(context, it.id, it.text, it.dueAtMillis ?: 0L) }
+        }
     }
 
     fun notify(context: Context, id: Long, text: String) {
+        runCatching { notifyUnsafe(context, id, text) }
+    }
+
+    private fun notifyUnsafe(context: Context, id: Long, text: String) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "AEGIS reminders", NotificationManager.IMPORTANCE_DEFAULT)
@@ -64,6 +74,10 @@ object ReminderScheduler {
 
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        runCatching { onReceiveUnsafe(context, intent) }
+    }
+
+    private fun onReceiveUnsafe(context: Context, intent: Intent) {
         val id = intent.getLongExtra(ReminderScheduler.EXTRA_ID, -1L)
         val text = intent.getStringExtra(ReminderScheduler.EXTRA_TEXT).orEmpty()
         if (text.isNotBlank()) ReminderScheduler.notify(context, id, text)
@@ -74,8 +88,10 @@ class ReminderReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            ReminderScheduler.rescheduleAll(context)
+        runCatching {
+            if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+                ReminderScheduler.rescheduleAll(context)
+            }
         }
     }
 }

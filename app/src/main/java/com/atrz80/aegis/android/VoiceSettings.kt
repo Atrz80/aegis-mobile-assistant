@@ -57,20 +57,28 @@ class AegisSpeaker(
     private var pending: String? = null
 
     init {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            ready = status == TextToSpeech.SUCCESS
-            if (ready) {
-                applyConfig()
-                pending?.let { speak(it) }
-                pending = null
+        // TTS engine may be missing/broken: never crash on init.
+        runCatching {
+            tts = TextToSpeech(context.applicationContext) { status ->
+                runCatching {
+                    ready = status == TextToSpeech.SUCCESS
+                    if (ready) {
+                        applyConfig()
+                        pending?.let { speak(it) }
+                        pending = null
+                    }
+                }
             }
-        }
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = onSpeakingChanged(true)
-            override fun onDone(utteranceId: String?) = onSpeakingChanged(false)
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) = onSpeakingChanged(false)
-        })
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) =
+                    runCatching { onSpeakingChanged(true) }.let { }
+                override fun onDone(utteranceId: String?) =
+                    runCatching { onSpeakingChanged(false) }.let { }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) =
+                    runCatching { onSpeakingChanged(false) }.let { }
+            })
+        }.onFailure { ready = false; tts = null }
     }
 
     fun config(): VoiceConfig = settings.load()
@@ -82,7 +90,8 @@ class AegisSpeaker(
 
     /** Voice names the engine offers right now (empty until TTS is ready). */
     fun availableVoiceNames(): List<String> =
-        if (ready) tts?.voices?.map { it.name }?.sorted().orEmpty() else emptyList()
+        if (ready) runCatching { tts?.voices?.map { it.name }?.sorted().orEmpty() }
+            .getOrDefault(emptyList()) else emptyList()
 
     fun speak(text: String) {
         val clean = text.trim().take(MAX_SPOKEN_CHARS)
@@ -91,18 +100,24 @@ class AegisSpeaker(
             pending = clean // speak once the engine finishes initialising
             return
         }
-        applyConfig()
-        tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID)
+        runCatching {
+            applyConfig()
+            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID)
+        }
     }
 
     fun shutdown() {
-        tts?.stop()
-        tts?.shutdown()
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
         tts = null
         ready = false
     }
 
     private fun applyConfig() {
+        runCatching { applyConfigUnsafe() }
+    }
+
+    private fun applyConfigUnsafe() {
         val engine = tts ?: return
         val config = settings.load()
         engine.setPitch(config.pitch)
@@ -119,7 +134,7 @@ class AegisSpeaker(
             }
         }
         val wanted: Voice? = config.voiceName?.let { name ->
-            engine.voices?.firstOrNull { it.name == name }
+            runCatching { engine.voices }.getOrNull()?.firstOrNull { it.name == name }
         }
         if (wanted != null) engine.voice = wanted
         // else: keep engine default voice; pitch/rate still apply.

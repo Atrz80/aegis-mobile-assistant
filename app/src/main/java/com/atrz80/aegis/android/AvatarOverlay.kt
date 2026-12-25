@@ -26,15 +26,15 @@ import com.atrz80.aegis.core.AvatarMode
 class AvatarOverlay(context: Context) {
 
     private val appContext = context.applicationContext
-    private val windowManager =
-        appContext.getSystemService(WindowManager::class.java)
+    private val windowManager: WindowManager? =
+        runCatching { appContext.getSystemService(WindowManager::class.java) }.getOrNull()
     private val handler = Handler(Looper.getMainLooper())
     val controller = AvatarController()
 
     private var view: AegisAvatarView? = null
 
     val canDrawOverlays: Boolean
-        get() = Settings.canDrawOverlays(appContext)
+        get() = runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
 
     val isShowing: Boolean get() = view != null
 
@@ -59,10 +59,13 @@ class AvatarOverlay(context: Context) {
             AvatarMode.HIDDEN -> { hide(); return true }
         }
         if (!canDrawOverlays) return false
-        ensureView()
-        view?.mode = controller.mode
-        restartTicker()
-        return true
+        // Permission can be revoked between check and addView: BadToken etc.
+        return runCatching {
+            ensureView()
+            view?.mode = controller.mode
+            restartTicker()
+            view != null
+        }.getOrDefault(false)
     }
 
     fun setMode(mode: AvatarMode) {
@@ -84,7 +87,7 @@ class AvatarOverlay(context: Context) {
     }
 
     fun setLevel(level: Float) {
-        view?.level = level
+        runCatching { view?.level = level }
     }
 
     /** Hide the face now. The service stays latent; this is cosmetic. */
@@ -123,13 +126,14 @@ class AvatarOverlay(context: Context) {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = (TOP_MARGIN_DP * appContext.resources.displayMetrics.density).toInt()
         }
-        windowManager.addView(avatar, params)
-        view = avatar
+        runCatching { windowManager?.addView(avatar, params) }
+            .onSuccess { view = avatar }
+            .onFailure { view = null }
     }
 
     private fun removeView() {
         handler.removeCallbacks(ticker)
-        view?.let { runCatching { windowManager.removeView(it) } }
+        view?.let { runCatching { windowManager?.removeView(it) } }
         view = null
     }
 
