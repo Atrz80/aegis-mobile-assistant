@@ -130,7 +130,7 @@ private fun robustClick(
         if (dismissPermissionDialogs(waitMs = 2_000)) return
         // UiAutomator fallback: works without Espresso window focus.
         val target = device().wait(Until.findObject(By.res(pkg, resName)), 5_000)
-        if (target != null && target.click()) {
+        if (target != null) { target.click()
             device().waitForIdle(2_000)
             return
         }
