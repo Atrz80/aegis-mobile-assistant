@@ -2,7 +2,6 @@ package com.atrz80.aegis.android
 
 import com.atrz80.aegis.R
 import android.view.View
-import com.atrz80.aegis.R
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.TextView
