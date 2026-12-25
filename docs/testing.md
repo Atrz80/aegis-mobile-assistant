@@ -95,8 +95,17 @@ ambient NOTE-shaped speech are ignored and never stored), wake-only
 opens an 8 s follow-up window, a 3 s cooldown blocks retriggering from
 the sentence tail/confirmation echo, and identical re-emitted
 transcripts are suppressed for 10 s. Spanish recogniser spellings
-(ejis/egis) count at the start only. Listen-once bypasses the gate:
-the button tap is the invocation.
+(ejis/egis/ayis/aeguis/eguis/águis, optionally after oye/ok/hey) count
+at the start only, and clear command verbs
+(recuerda/recuérdame/delega/busca + content) are accepted without the
+wake word — a real on-device log showed Spanish STT mangling "Aegis"
+until every command died as IGNORE_NO_WAKE, while ambient NOTE verbs
+(apunta/nota) stay ignored. Partial results show the listening face
+early and salvage a command if the recogniser then errors (7/6);
+error 11 (server disconnected) quick-retries three times at 800 ms
+before normal backoff, and the burst pause caps at 5 s so wake
+attempts do not land in a long dead gap. Listen-once bypasses the
+gate: the button tap is the invocation.
 
 **Avatar overlay**
 
