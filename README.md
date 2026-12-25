@@ -69,11 +69,14 @@ interaction it disappears; the service stays latent, waiting for the next
 "display over other apps" grant (system settings, never a popup);
 without it the face shows in-app only and nothing else changes.
 
-Burst-loop only activates on a wake *prefix* ("Aegis, ..."): ambient
-conversation, mid-sentence mentions and note-shaped speech without the
-prefix are ignored and never stored, with a short cooldown and duplicate
-suppression so it does not keep triggering in a lived-in room. Saying
-just "Aegis" opens a brief follow-up window for the next sentence.
+Burst-loop activates on a wake *prefix* ("Aegis, ..." — including the
+spellings Spanish speech recognition actually produces: ejis, egis,
+ayis, aeguis, eguis, águis, optionally after oye/ok/hey) or on a clear
+command verb (recuerda/recuérdame/delega/busca + content). Ambient
+conversation, mid-sentence mentions and note-shaped speech are ignored
+and never stored, with a short cooldown and duplicate suppression so it
+does not keep triggering in a lived-in room. Saying just "Aegis" opens
+a brief follow-up window for the next sentence.
 
 The speaking voice is configurable in-app: pitch and speed sliders
 (0.5x-2.0x) and voice selection from whatever voices the device's TTS
