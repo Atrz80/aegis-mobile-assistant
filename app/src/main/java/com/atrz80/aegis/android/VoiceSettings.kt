@@ -122,16 +122,14 @@ class AegisSpeaker(
         val config = settings.load()
         engine.setPitch(config.pitch)
         engine.setSpeechRate(config.rate)
-        // Locale: user language setting wins (es-ES/en-US/ja-JP); if the
+        // Locale: es-ES by default, en-US/ja-JP if selected; if the
         // engine lacks that voice data it reports it and we keep default.
         val tag = AppSettings(appContextForSettings).load().languageTag
-        if (tag.isNotBlank()) {
-            val result = engine.setLanguage(Locale.forLanguageTag(tag))
-            if (result == TextToSpeech.LANG_MISSING_DATA ||
-                result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                DebugLogStore(appContextForSettings)
-                    .append("W", "tts", "locale $tag unsupported by engine")
-            }
+        val result = engine.setLanguage(Locale.forLanguageTag(tag))
+        if (result == TextToSpeech.LANG_MISSING_DATA ||
+            result == TextToSpeech.LANG_NOT_SUPPORTED) {
+            DebugLogStore(appContextForSettings)
+                .append("W", "tts", "locale $tag unsupported by engine")
         }
         val wanted: Voice? = config.voiceName?.let { name ->
             runCatching { engine.voices }.getOrNull()?.firstOrNull { it.name == name }

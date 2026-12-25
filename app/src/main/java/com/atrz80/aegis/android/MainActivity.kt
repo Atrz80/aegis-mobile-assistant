@@ -151,9 +151,9 @@ class MainActivity : Activity() {
     /** Language (STT/TTS), battery guard, spoken confirmations. Persisted. */
     private fun addSettingsControls(root: LinearLayout) {
         val settingsStore = AppSettings(this)
-        val languages = listOf("" to "Language: device default",
-            "es-ES" to "Language: Spanish", "en-US" to "Language: English",
-            "ja-JP" to "Language: Japanese")
+        // Spanish is the default; English and Japanese stay selectable.
+        val languages = listOf("es-ES" to "Language: Spanish (default)",
+            "en-US" to "Language: English", "ja-JP" to "Language: Japanese")
         root.addView(Button(this).apply {
             id = R.id.aegis_language
             fun label() {
