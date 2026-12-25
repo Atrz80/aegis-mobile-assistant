@@ -81,6 +81,12 @@ a brief follow-up window for the next sentence.
 The speaking voice is configurable in-app: pitch and speed sliders
 (0.5x-2.0x) and voice selection from whatever voices the device's TTS
 engine offers. AEGIS confirms commands aloud ("Stored." / "Delegated.").
+One voice-session state machine owns the microphone: the mic stays
+muted while AEGIS speaks (plus a short echo guard), echo of its own
+voice is dropped before the wake gate, duplicate starts and stale
+recogniser callbacks cannot multiply the loop, and partial-result
+storms show the listening face once per burst with debounced mode
+flips — so the indicator stays stable instead of jumping.
 
 ## Commands understood today
 

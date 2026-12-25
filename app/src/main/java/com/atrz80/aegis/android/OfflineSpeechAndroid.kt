@@ -119,14 +119,17 @@ class OfflineModelManager(context: Context) {
  */
 class VoskSpeechInput(
     private val modelDir: File,
-    private val onPartial: (String) -> Unit = {},
 ) : SpeechInput {
 
     private var speechService: SpeechService? = null
     private var recognizer: Recognizer? = null
     @Volatile private var delivered = false
 
-    override fun start(onResult: (String) -> Unit, onError: (Int) -> Unit) {
+    override fun start(
+        onResult: (String) -> Unit,
+        onError: (Int) -> Unit,
+        onPartial: (String) -> Unit,
+    ) {
         delivered = false
         runCatching {
             val model = cachedModel(modelDir)

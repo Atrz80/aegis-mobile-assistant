@@ -122,6 +122,41 @@ class WakeGateTest {
         )
     }
 
+    @Test fun cooldownRemainingLetsServiceDeferBurstInsteadOfEatingCommand() {
+        // Emulator regression (ttsEchoPartialStormAndErrorsDoNotRetrigger,
+        // expected 1 stored, was 2): after "recuerda recuerda comprar
+        // pilas" the "Guardado." watchdog (~1.5 s) + burst pause (~1 s)
+        // reopened the mic at ~2.5 s, inside the 3 s cooldown. The
+        // search command was consumed and discarded, its read-back
+        // never spoken, so the echo that followed matched no spoken
+        // line and was accepted as a fresh clear command, re-storing
+        // the note. The service now defers the burst by
+        // millisUntilCooldownEnd instead of consuming it.
+        val gate = WakeGate()
+        assertEquals(
+            WakeDecision.ACCEPT,
+            gate.decide("aegis, recuerda recuerda comprar pilas", 0L),
+        )
+        val micReopensAt = VoiceSession.estimatedSpeechMs("Guardado.") +
+            BurstPolicy.pauseAfterMisses(0)
+        assertTrue(
+            "scenario must reopen inside cooldown: $micReopensAt",
+            micReopensAt < WakeGate.COOLDOWN_MS,
+        )
+        assertEquals(
+            WakeGate.COOLDOWN_MS - micReopensAt,
+            gate.millisUntilCooldownEnd(micReopensAt),
+        )
+        // Deferred past the cooldown, the search is accepted (and its
+        // read-back spoken, which is what echo suppression matches).
+        val deferredAt = micReopensAt + gate.millisUntilCooldownEnd(micReopensAt) + 50L
+        assertEquals(0L, gate.millisUntilCooldownEnd(deferredAt))
+        assertEquals(
+            WakeDecision.ACCEPT,
+            gate.decide("aegis, busca pilas", deferredAt),
+        )
+    }
+
     @Test fun duplicateTranscriptIsSuppressed() {
         val gate = WakeGate()
         assertEquals(WakeDecision.ACCEPT, gate.decide("aegis, estado de tareas", 0L))

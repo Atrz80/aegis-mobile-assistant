@@ -14,8 +14,16 @@ package com.atrz80.aegis.core
  * fixtures are text transcripts only (see VoicePhraseCorpusTest).
  */
 interface SpeechInput {
-    /** Start one recognition burst; exactly one callback fires per burst. */
-    fun start(onResult: (String) -> Unit, onError: (Int) -> Unit)
+    /**
+     * Start one recognition burst. [onPartial] may fire many times
+     * (partial hypotheses); exactly one of [onResult]/[onError] fires
+     * to end the burst.
+     */
+    fun start(
+        onResult: (String) -> Unit,
+        onError: (Int) -> Unit,
+        onPartial: (String) -> Unit = {},
+    )
 
     /** Cancel any in-flight burst; no callback fires after this. */
     fun stop()
@@ -36,6 +44,8 @@ interface SpeechOutput {
 class FakeSpeechInput(events: List<Event> = emptyList()) : SpeechInput {
 
     sealed interface Event {
+        /** Partial hypothesis: delivered via onPartial, burst continues. */
+        data class Partial(val text: String) : Event
         data class Transcript(val text: String) : Event
         data class Failure(val errorCode: Int) : Event
     }
@@ -50,16 +60,26 @@ class FakeSpeechInput(events: List<Event> = emptyList()) : SpeechInput {
         private set
 
     fun enqueue(event: Event) { queue.addLast(event) }
+    fun enqueuePartial(text: String) = enqueue(Event.Partial(text))
     fun enqueueTranscript(text: String) = enqueue(Event.Transcript(text))
     fun enqueueError(errorCode: Int) = enqueue(Event.Failure(errorCode))
 
-    override fun start(onResult: (String) -> Unit, onError: (Int) -> Unit) {
+    override fun start(
+        onResult: (String) -> Unit,
+        onError: (Int) -> Unit,
+        onPartial: (String) -> Unit,
+    ) {
         burstsStarted++
         stopped = false
-        when (val event = queue.removeFirstOrNull()) {
-            is Event.Transcript -> onResult(event.text)
-            is Event.Failure -> onError(event.errorCode)
-            null -> onError(ERROR_NO_MATCH)
+        // Partials belong to this burst: replay them in order, then
+        // the transcript/error that ends it (partial-storm simulation).
+        while (true) {
+            when (val event = queue.removeFirstOrNull()) {
+                is Event.Partial -> onPartial(event.text)
+                is Event.Transcript -> { onResult(event.text); return }
+                is Event.Failure -> { onError(event.errorCode); return }
+                null -> { onError(ERROR_NO_MATCH); return }
+            }
         }
     }
 
