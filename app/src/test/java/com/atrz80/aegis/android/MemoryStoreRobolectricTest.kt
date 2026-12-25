@@ -15,8 +15,10 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class MemoryStoreRobolectricTest {
 
+    // Null name = private in-memory DB per test: no shared aegis.db state
+    // leaking between tests (counts below assume an empty store).
     private fun store(): MemoryStore =
-        MemoryStore(ApplicationProvider.getApplicationContext<Context>())
+        MemoryStore(ApplicationProvider.getApplicationContext<Context>(), dbName = null)
 
     @Test fun rememberAndReadBack() {
         val store = store()
