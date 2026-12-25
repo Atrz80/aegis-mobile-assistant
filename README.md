@@ -1,0 +1,101 @@
+# AEGIS — Always-On Executive Guardian & Intelligence System
+
+A Jarvis-like assistant that lives on your Android phone: it listens in
+bursts, transcribes what you say, keeps a local memory, tracks what matters,
+and delegates real tasks to an external assistant through a queue/bridge.
+
+> **Real use case.** You are walking, driving or cooking. You say:
+> *"Aegis, remember that the car is parked on level 2"* — stored locally.
+> *"Aegis, delegate check my email for invoices and summarise them"* —
+> queued and dispatched through your configured bridge to the assistant that
+> actually does the work. *"Aegis, remind me to call the dentist"* — tracked.
+> No unlocking the phone, no typing, no losing the thought.
+
+## What it honestly is — and is not
+
+- **Not literal 24/7 listening.** Android does not let a normal app hold the
+  microphone open forever in the background, and the battery cost would be
+  unacceptable. AEGIS listens in **short bursts** (button-triggered, or a
+  burst-loop with pauses between sessions) inside a foreground service with a
+  **visible notification**. In burst-loop mode it only acts on utterances
+  containing the wake word *"Aegis"*.
+- **Transcription** uses Android's built-in `SpeechRecognizer`. Quality and
+  on-device vs cloud processing depend on the device and its speech service.
+- **Memory is local.** Notes, reminders and tasks live in a SQLite database
+  on the phone. Nothing leaves the device except tasks you explicitly
+  delegate through a bridge you configure.
+- **No bundled backend, no account, no tracking.** There is no server in
+  this project and no API key anywhere.
+
+## The bridge problem (read this)
+
+Delegating to an external assistant (for example Muse) has no public
+"send a task as the user" API. AEGIS therefore ships **bridge options**, not
+magic. See [docs/bridge-options.md](docs/bridge-options.md):
+
+1. **File queue (default):** tasks are appended as JSON lines to
+   `aegis-task-queue.jsonl` in the app's external files folder. Sync or
+   share that file however you like; the assistant side reads it.
+2. **HTTP webhook:** POST task JSON to an HTTPS endpoint *you* control.
+3. **Email / shared space:** patterns documented for sending the queue to an
+   assistant reachable by email or a shared workspace.
+
+## Architecture
+
+```
+ voice ──► AegisService (foreground, burst listening)
+              │  SpeechRecognizer transcript
+              ▼
+           CommandParser (pure Kotlin, unit-tested)
+              ├── REMEMBER / NOTE / REMIND ──► MemoryStore (SQLite, local)
+              └── DELEGATE ──► task queue (SQLite) ──► TaskBridge
+                                                        ├── FileQueueBridge (default)
+                                                        └── HttpBridge (your endpoint)
+ optional: AegisNotificationListener (off until user grants access;
+           stores app + title only, locally)
+```
+
+Details: [docs/architecture.md](docs/architecture.md) ·
+Privacy: [docs/privacy.md](docs/privacy.md) ·
+Footprint: [docs/footprint.md](docs/footprint.md)
+
+## Commands understood today
+
+Deterministic prefixes only — no fake "AI understanding":
+
+| You say | Result |
+|---|---|
+| `Aegis, remember that …` | stored in local memory |
+| `Aegis, note …` | stored as a note |
+| `Aegis, remind me to …` | stored as a reminder |
+| `Aegis, delegate …` | queued + dispatched via bridge |
+| anything else (listen-once mode) | stored as a note |
+
+## Build & run
+
+Requirements: Android Studio (or JDK 17 + Android SDK 35), a device or
+emulator with a speech recognition service.
+
+```bash
+# Generate the Gradle wrapper once (not committed as a binary):
+gradle wrapper --gradle-version 8.9
+./gradlew testDebugUnitTest   # unit tests for parser, queue, bridges
+./gradlew assembleDebug       # debug APK
+```
+
+Install the APK, grant microphone permission, tap **Listen once** or
+**Start burst-loop**.
+
+## Status
+
+Skeleton / MVP. Proven: pure-Kotlin core compiles and **32 unit +
+integration tests pass** on the JVM (parser, bounded queue, bridges,
+limits, and a voice→parse→queue→bridge-file→read-back round trip);
+worst-case full queue measured at ~0.9 MB heap. See
+[docs/footprint.md](docs/footprint.md). Not yet proven: Android build
+(APK) and behaviour/battery on a real device — that is the next step,
+and this README will be updated with what actually happens there.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
