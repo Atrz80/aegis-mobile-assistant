@@ -113,7 +113,7 @@ class ImprovementsTest {
     @Test fun settingsSanitizedAndFeedbackLocalized() {
         assertEquals("ja-JP", AegisSettings.fromStored("ja-JP", null, null, true).languageTag)
         assertTrue(AegisSettings.fromStored("ja-JP", null, null, true).debugEnabled)
-        assertEquals("", AegisSettings.fromStored("not a tag!!", null, null).languageTag)
+        assertEquals("es-ES", AegisSettings.fromStored("not a tag!!", null, null).languageTag)
         assertEquals("Guardado.", Feedback.stored(CommandLanguage.ES))
         assertEquals("保存しました。", Feedback.stored(CommandLanguage.JA))
         val counts = mapOf(TaskStatus.QUEUED to 2, TaskStatus.FAILED to 1)
@@ -121,6 +121,40 @@ class ImprovementsTest {
             Feedback.taskStatus(counts, CommandLanguage.EN))
         assertTrue(Feedback.taskStatus(counts, CommandLanguage.JA).contains("キュー 2 件"))
         assertEquals("No delegated tasks.", Feedback.taskStatus(emptyMap(), CommandLanguage.EN))
+    }
+
+    // --- Default language: Spanish, EN/JA selectable ---
+    @Test fun spanishIsDefaultLanguage() {
+        assertEquals("es-ES", AegisSettings().languageTag)
+        assertEquals("es-ES", AegisSettings.DEFAULT_LANGUAGE_TAG)
+        // Fresh install (nothing stored) and the old "" device-default
+        // value both resolve to Spanish; explicit choices are kept.
+        assertEquals("es-ES", AegisSettings.fromStored(null, null, null).languageTag)
+        assertEquals("es-ES", AegisSettings.fromStored("", null, null).languageTag)
+        assertEquals("en-US", AegisSettings.fromStored("en-US", null, null).languageTag)
+        assertEquals("ja-JP", AegisSettings.fromStored("ja-JP", null, null).languageTag)
+        assertEquals(CommandLanguage.ES, AegisSettings().commandLanguage)
+        assertEquals(CommandLanguage.EN,
+            AegisSettings.fromStored("en-US", null, null).commandLanguage)
+        assertEquals(CommandLanguage.JA,
+            AegisSettings.fromStored("ja-JP", null, null).commandLanguage)
+        assertEquals("Batería baja. Dejo de escuchar.", Feedback.lowBattery())
+    }
+
+    @Test fun unprefixedSpeechUsesConfiguredDefaultLanguage() {
+        // Regression: plain Spanish speech was logged as NOTE lang=EN.
+        val note = CommandParser.parse("esto es una nota sin prefijo")
+        assertEquals(CommandType.NOTE, note.type)
+        assertEquals(CommandLanguage.ES, note.language)
+        assertEquals(CommandLanguage.EN,
+            CommandParser.parse("a plain note", CommandLanguage.EN).language)
+        // Explicit prefixes still win over the configured default.
+        assertEquals(CommandLanguage.EN,
+            CommandParser.parse("note buy milk", CommandLanguage.ES).language)
+        assertEquals(CommandLanguage.JA,
+            CommandParser.parse("メモして牛乳", CommandLanguage.ES).language)
+        assertEquals(CommandLanguage.ES,
+            CommandParser.parse("apunta comprar leche", CommandLanguage.EN).language)
     }
 
     // --- Debug log ---

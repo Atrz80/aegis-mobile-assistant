@@ -9,7 +9,7 @@ data class ParsedCommand(
     val type: CommandType,
     val text: String,
     val raw: String,
-    val language: CommandLanguage = CommandLanguage.EN,
+    val language: CommandLanguage = CommandLanguage.ES,
 )
 
 /**
@@ -104,7 +104,13 @@ object CommandParser {
         Prefix("お願い", CommandType.DELEGATE, CommandLanguage.JA),
     ).sortedByDescending { it.folded.length }
 
-    fun parse(input: String): ParsedCommand {
+    /**
+     * [defaultLanguage] (Spanish unless the user selected otherwise)
+     * tags unprefixed speech, so a plain note spoken in the configured
+     * language is not misreported as English. Explicit EN/ES/JA
+     * prefixes always win over the default.
+     */
+    fun parse(input: String, defaultLanguage: CommandLanguage = CommandLanguage.ES): ParsedCommand {
         val raw = input.trim().take(Limits.MAX_INPUT_CHARS)
         val text = stripWakeWord(raw)
         val folded = fold(text)
@@ -129,7 +135,7 @@ object CommandParser {
         val lang = if (text.any { it in '\u3040'..'\u30FF' || it in '\u4E00'..'\u9FFF' }) {
             CommandLanguage.JA
         } else {
-            CommandLanguage.EN
+            defaultLanguage
         }
         return ParsedCommand(CommandType.NOTE, text, raw, lang)
     }

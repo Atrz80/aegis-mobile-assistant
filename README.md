@@ -85,9 +85,10 @@ Deterministic prefixes only — no fake "AI understanding":
 | `task status` / `cómo van mis tareas` / `タスクの状態` | spoken queue counts |
 | anything else (listen-once mode) | stored as a note |
 
-Speech language (STT + TTS) is selectable in-app: device default,
-Spanish, English or Japanese — subject to the device's recogniser/TTS
-voice data. Confirmations are spoken in the command's language.
+Speech language (STT + TTS) defaults to Spanish (es-ES) and is
+selectable in-app: Spanish, English or Japanese — subject to the
+device's recogniser/TTS voice data. Confirmations are spoken in the
+command's language.
 
 Battery guards: burst-loop pauses back off exponentially on empty bursts
 (1.5 s → 30 s), stops below 15% battery when not charging (toggleable),

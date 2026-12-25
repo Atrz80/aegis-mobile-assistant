@@ -164,9 +164,9 @@ class AegisService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            // STT locale: user setting (es-ES/en-US/ja-JP) or device default.
+            // STT locale: es-ES by default, en-US/ja-JP if selected.
             val tag = AppSettings(this@AegisService).load().languageTag
-            if (tag.isNotBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
         }
 
     private val listener = object : RecognitionListener {
@@ -209,7 +209,9 @@ class AegisService : Service() {
         val (level, charging) = batteryState()
         if (BurstPolicy.shouldStopForBattery(level, charging, settings.batteryGuard)) {
             log("W", "battery", "low level=$level, stopping")
-            if (settings.speakConfirmations) runCatching { speaker?.speak(Feedback.lowBattery()) }
+            if (settings.speakConfirmations) runCatching {
+                speaker?.speak(Feedback.lowBattery(settings.commandLanguage))
+            }
             stopSelf(); return
         }
         handler.postDelayed({ startBurst() }, BurstPolicy.pauseAfterMisses(consecutiveMisses) + extraPauseMs)
@@ -238,8 +240,8 @@ class AegisService : Service() {
         // Invoked: face appears (overlay if granted, else nothing breaks —
         // MainActivity shows the in-app avatar) and AEGIS confirms aloud.
         runCatching { overlay?.show(AvatarMode.THINKING) }
-        val command = CommandParser.parse(heard)
         val settings = AppSettings(this).load()
+        val command = CommandParser.parse(heard, settings.commandLanguage)
         // Event only: type + language, never the transcript itself.
         log("I", "command", "type=${command.type} lang=${command.language}")
         fun say(text: String) { if (settings.speakConfirmations) runCatching { speaker?.speak(text) } }
