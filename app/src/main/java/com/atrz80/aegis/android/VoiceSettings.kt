@@ -4,6 +4,7 @@ import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import com.atrz80.aegis.core.SpeechOutput
 import com.atrz80.aegis.core.VoiceConfig
 import java.util.Locale
 
@@ -49,7 +50,7 @@ class VoiceSettings(context: Context) {
 class AegisSpeaker(
     context: Context,
     private val onSpeakingChanged: (Boolean) -> Unit = {},
-) {
+) : SpeechOutput {
     private val appContextForSettings = context.applicationContext
     private val settings = VoiceSettings(context)
     private var tts: TextToSpeech? = null
@@ -93,7 +94,7 @@ class AegisSpeaker(
         if (ready) runCatching { tts?.voices?.map { it.name }?.sorted().orEmpty() }
             .getOrDefault(emptyList()) else emptyList()
 
-    fun speak(text: String) {
+    override fun speak(text: String) {
         val clean = text.trim().take(MAX_SPOKEN_CHARS)
         if (clean.isEmpty()) return
         if (!ready) {
@@ -106,7 +107,7 @@ class AegisSpeaker(
         }
     }
 
-    fun shutdown() {
+    override fun shutdown() {
         runCatching { tts?.stop() }
         runCatching { tts?.shutdown() }
         tts = null

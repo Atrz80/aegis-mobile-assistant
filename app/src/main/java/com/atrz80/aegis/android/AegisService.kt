@@ -27,6 +27,10 @@ import com.atrz80.aegis.core.FileQueueBridge
 import com.atrz80.aegis.core.MemorySearch
 import com.atrz80.aegis.core.ReminderTime
 import com.atrz80.aegis.core.ServiceGuard
+import com.atrz80.aegis.core.SpeechInput
+import com.atrz80.aegis.core.SpeechOutput
+import com.atrz80.aegis.core.WakeDecision
+import com.atrz80.aegis.core.WakeGate
 import java.time.ZoneId
 import com.atrz80.aegis.core.AegisTask
 import java.io.File
@@ -38,7 +42,11 @@ import java.io.File
  * 24/7 in the background, and the battery cost would be unacceptable anyway.
  * AEGIS therefore listens in short recognizer sessions, pauses between them,
  * and only acts on utterances that start with the wake word ("Aegis, ...")
- * when burst-loop mode is on. A visible notification is always shown while
+ * when burst-loop mode is on: [WakeGate] ignores ambient speech (never
+ * stored as notes), mid-sentence wake mentions, post-command cooldown
+ * retriggers and recogniser duplicates, so the avatar does not keep
+ * activating on room conversation. A visible notification is always
+ * shown while
  * the service runs — no covert listening.
  */
 class AegisService : Service() {
@@ -48,7 +56,8 @@ class AegisService : Service() {
     private var burstLoop = false
     private var store: MemoryStore? = null
     private var overlay: AvatarOverlay? = null
-    private var speaker: AegisSpeaker? = null
+    private var speaker: SpeechOutput? = null
+    private val wakeGate = WakeGate()
     private var debugLog: DebugLogStore? = null
     @Volatile private var destroyed = false
     private var consecutiveMisses = 0
@@ -60,7 +69,10 @@ class AegisService : Service() {
         runCatching { store = MemoryStore(this) }
         runCatching { debugLog = DebugLogStore(this) }
         runCatching { overlay = AvatarOverlay(this) }
-        runCatching {
+        // Test seam (virtualised env): a FakeSpeechOutput records lines
+        // instead of speaking; production always builds the real TTS.
+        speechOutputOverride?.let { speaker = it }
+        if (speaker == null) runCatching {
             speaker = AegisSpeaker(this) { speaking ->
                 runCatching {
                     overlay?.setMode(if (speaking) AvatarMode.SPEAKING else AvatarMode.IDLE)
@@ -81,7 +93,7 @@ class AegisService : Service() {
         // SecurityException in startForeground(). Check first, stop cleanly.
         val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        val recognizerAvailable = runCatching {
+        val recognizerAvailable = speechInputOverride != null || runCatching {
             SpeechRecognizer.isRecognitionAvailable(this)
         }.getOrDefault(false)
         when (ServiceGuard.decideStart(hasMic, recognizerAvailable)) {
@@ -95,6 +107,7 @@ class AegisService : Service() {
             }
             ServiceGuard.StartDecision.START -> Unit
         }
+        wakeGate.reset()
         if (!startForegroundSafely()) {
             stopSelf(); return START_NOT_STICKY
         }
@@ -125,6 +138,7 @@ class AegisService : Service() {
         destroyed = true
         burstLoop = false
         runCatching { handler.removeCallbacksAndMessages(null) }
+        runCatching { speechInputOverride?.stop() }
         runCatching { recognizer?.cancel() }
         runCatching { recognizer?.destroy() }
         recognizer = null
@@ -144,6 +158,23 @@ class AegisService : Service() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
             log("E", "stt", "mic permission lost, stopping"); stopSelf(); return
+        }
+        // Test seam: scripted transcripts/errors, no microphone needed.
+        speechInputOverride?.let { fake ->
+            if (!burstLoop) runCatching { overlay?.show(AvatarMode.LISTENING) }
+            runCatching {
+                fake.start(
+                    onResult = { heard ->
+                        if (heard.isNotBlank()) handleUtterance(heard)
+                        scheduleNextBurst()
+                    },
+                    onError = { error -> onSttError(error) },
+                )
+            }.onFailure {
+                log("E", "stt", "fake start ${ServiceGuard.errorLabel(it)}")
+                scheduleNextBurst(extraPauseMs = 3_000L)
+            }
+            return
         }
         runCatching {
             recognizer?.cancel(); recognizer?.destroy(); recognizer = null
@@ -180,14 +211,7 @@ class AegisService : Service() {
             scheduleNextBurst()
         }
 
-        override fun onError(error: Int) {
-            consecutiveMisses++
-            log("W", "stt", "error=$error misses=$consecutiveMisses")
-            if (ServiceGuard.isFatalRecognizerError(error)) {
-                log("E", "stt", "fatal error=$error, stopping"); stopSelf(); return
-            }
-            scheduleNextBurst(extraPauseMs = ServiceGuard.extraPauseMs(error))
-        }
+        override fun onError(error: Int) = onSttError(error)
 
         override fun onReadyForSpeech(params: Bundle?) {}
         override fun onBeginningOfSpeech() {}
@@ -196,6 +220,15 @@ class AegisService : Service() {
         override fun onEndOfSpeech() {}
         override fun onPartialResults(partialResults: Bundle?) {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
+    }
+
+    private fun onSttError(error: Int) {
+        consecutiveMisses++
+        log("W", "stt", "error=$error misses=$consecutiveMisses")
+        if (ServiceGuard.isFatalRecognizerError(error)) {
+            log("E", "stt", "fatal error=$error, stopping"); stopSelf(); return
+        }
+        scheduleNextBurst(extraPauseMs = ServiceGuard.extraPauseMs(error))
     }
 
     private fun scheduleNextBurst(extraPauseMs: Long = 0L) {
@@ -231,10 +264,26 @@ class AegisService : Service() {
     }
 
     private fun handleUtterance(heard: String) {
-        // In burst-loop mode, ignore anything not addressed to AEGIS.
-        if (burstLoop && !CommandParser.hasWakeWord(heard)) {
-            consecutiveMisses++
-            return
+        // Burst-loop: strict wake gate. Ambient speech is ignored and
+        // NEVER stored as a note; only a wake prefix (or the follow-up
+        // window after a wake-only "Aegis") activates the avatar.
+        // Listen-once bypasses the gate: the button tap is the invocation.
+        if (burstLoop) {
+            when (val decision = wakeGate.decide(heard, System.currentTimeMillis())) {
+                WakeDecision.ACCEPT -> Unit
+                WakeDecision.WAKE_ONLY -> {
+                    consecutiveMisses = 0
+                    log("I", "wake", "wake-only, follow-up window open")
+                    runCatching { overlay?.show(AvatarMode.LISTENING) }
+                    return
+                }
+                else -> {
+                    consecutiveMisses++
+                    // Decision only, never the transcript itself.
+                    log("I", "wake", "ignored decision=$decision")
+                    return
+                }
+            }
         }
         consecutiveMisses = 0
         // Invoked: face appears (overlay if granted, else nothing breaks —
@@ -244,7 +293,12 @@ class AegisService : Service() {
         val command = CommandParser.parse(heard, settings.commandLanguage)
         // Event only: type + language, never the transcript itself.
         log("I", "command", "type=${command.type} lang=${command.language}")
-        fun say(text: String) { if (settings.speakConfirmations) runCatching { speaker?.speak(text) } }
+        fun say(text: String) {
+            if (settings.speakConfirmations) {
+                runCatching { overlay?.setMode(AvatarMode.SPEAKING) }
+                runCatching { speaker?.speak(text) }
+            }
+        }
         when (command.type) {
             CommandType.REMEMBER, CommandType.NOTE -> {
                 store?.remember(command.type.name.lowercase(), command.text)
@@ -321,5 +375,14 @@ class AegisService : Service() {
     companion object {
         const val EXTRA_BURST_LOOP = "burst_loop"
         private const val NOTIFICATION_ID = 1001
+
+        /**
+         * Virtualised-test seams. Null in production. Instrumented tests
+         * install a FakeSpeechInput (synthetic Spanish corpus, no real
+         * voice/microphone) and FakeSpeechOutput before starting the
+         * service, then clear them afterwards. Never set by app code.
+         */
+        @Volatile var speechInputOverride: SpeechInput? = null
+        @Volatile var speechOutputOverride: SpeechOutput? = null
     }
 }

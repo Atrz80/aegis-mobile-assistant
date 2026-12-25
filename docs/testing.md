@@ -9,14 +9,16 @@ Runtime dependencies stay **zero**; every library below is test-only.
 | Integration (core) | JUnit 4 | JVM | Transcript -> parse -> memory/queue -> bridge JSONL file -> read back; bounded memory under load |
 | Android framework on JVM | Robolectric 4.14 | JVM, no emulator | MainActivity creation + controls, MemoryStore real SQLite, AegisService without mic permission stops cleanly (Pixel crash regression) |
 | Instrumented smoke | Espresso 3.6 | Emulator/device | Title/controls visible, Stop + Refresh do not crash, Listen/burst-loop tapped with mic permission granted, and without it on a fresh install (no crash either way; views matched by unique ID, never substring) |
-| System smoke | UI Automator 2.3 (one test) | Emulator/device | Launch by package, title visible |
+| System smoke | UI Automator 2.3 | Emulator/device | Launch by package, title visible |
+| Virtualised voice env | Espresso + UI Automator + fake STT/TTS | Emulator (CI) | Burst-loop with mocked Spanish corpus: ambient ignored, wake command stored/confirmed, overlay face visible, drag snaps + persists, screenshots as artifacts |
 | Coverage | JaCoCo 0.8.12 | CI artifact | `jacocoDebugReport` HTML/XML uploaded per CI run |
 
 ## Gate (CI, every push/PR)
 
 1. `gradle testDebugUnitTest jacocoDebugReport` — unit + Robolectric green.
 2. `gradle assembleDebug` — APK builds; uploaded as `aegis-debug-apk`.
-3. Emulator job (API 34, google_apis, KVM): Espresso + UI Automator green,
+3. Emulator job (API 35, google_apis, KVM, pixel_8 profile): Espresso +
+   UI Automator + virtualised voice environment green,
    in two `connectedDebugAndroidTest` phases. Phase 1 runs only
    `VoiceWithoutMicPermissionEspressoTest` on the fresh install (mic not
    yet granted); phase 2 runs everything else. Revoking a granted runtime
@@ -47,3 +49,68 @@ manual voice testing is not required. Default language is es-ES.
 STT resilience is covered too: error 7 (no match) and 11 (server
 disconnected) retry with exponential backoff to the 30 s cap, fatal
 errors stop cleanly.
+
+## Virtualised voice environment (dedicated testing-agent lane)
+
+The owner does not manually voice-test. A dedicated testing agent runs
+this lane instead; everything below is automated and needs no real
+voice, no microphone and nobody talking to a phone.
+
+**How it runs**
+
+- CI `instrumented` job: emulator API 35, `google_apis`, x86_64,
+  `pixel_8` profile, KVM, animations disabled, no audio/camera. That is
+  the closest profile the CI image offers today to the owner's
+  Pixel 9a (SDK 37 on the real device); bump `api-level`/`profile` in
+  `.github/workflows/ci.yml` when the runner image ships API 37 /
+  `pixel_9a`. Locally the same suite runs with
+  `gradle connectedDebugAndroidTest` against any emulator/device.
+- Speech is mocked at the seam (`core/SpeechSeams.kt`):
+  `FakeSpeechInput` replays synthetic Spanish corpus transcripts and
+  STT errors (7 no-match, 11 server-disconnected) into the real
+  foreground service; `FakeSpeechOutput` records confirmations instead
+  of speaking. The service only uses the fakes when a test installs
+  them via `AegisService.speechInputOverride/speechOutputOverride`;
+  production always builds the real recogniser/TTS.
+- `VirtualizedVoiceEnvTest` (Espresso + UI Automator) drives the real
+  UI: tap burst-loop, ambient speech must be ignored and never stored,
+  a wake-prefix command must be stored and confirmed, the overlay face
+  must appear (mode asserted via its content description, no pixel
+  matching), then the face is dragged and its snapped corner position
+  must persist. Overlay permission is granted on the emulator via
+  `appops`, the automated equivalent of the manual system toggle.
+- Evidence: screenshots (`01-in-app-avatar-idle`,
+  `02-overlay-after-wake-command`, `03-overlay-dragged-to-corner`) are
+  written to the app-external `aegis-screenshots/` folder, pulled by CI
+  and uploaded as the `aegis-emulator-screenshots` artifact;
+  instrumented HTML reports upload on failure. Video is not recorded:
+  screenshots per state plus mode assertions are the evidence, and the
+  face-gesture maths itself is unit-tested (`AvatarFace`).
+
+**Wake gate (constant-activation fix)**
+
+Burst-loop no longer activates on room conversation (`core/WakeGate.kt`,
+`WakeGateTest`): only a wake *prefix* counts (mid-sentence mentions and
+ambient NOTE-shaped speech are ignored and never stored), wake-only
+opens an 8 s follow-up window, a 3 s cooldown blocks retriggering from
+the sentence tail/confirmation echo, and identical re-emitted
+transcripts are suppressed for 10 s. Spanish recogniser spellings
+(ejis/egis) count at the start only. Listen-once bypasses the gate:
+the button tap is the invocation.
+
+**Avatar overlay**
+
+Draggable corner window (`AvatarOverlay` + pure `AvatarPosition`):
+defaults to the top-end corner, drag anywhere, snaps to the nearest
+edge on release, position persists across invocations/restarts, tap
+resets the 20 s idle hide. Faces: listening ring pulses with mic
+level, thinking eyes scan, speaking mouth moves, idle is still
+(`AvatarFace`, `AvatarPositionFaceTest`).
+
+**Testing-agent role**
+
+One agent owns this lane end to end: add corpus phrases/gate cases as
+regressions for every on-device surprise, keep the emulator job green,
+inspect the screenshot artifacts, and only then hand a build over.
+The owner is the final acceptance check on the real Pixel, not the
+test harness.

@@ -21,9 +21,13 @@ data class ParsedCommand(
  * trailing particles (、:：) are trimmed. Stored text keeps original wording.
  */
 object CommandParser {
+    // Includes spellings Spanish recognisers emit for "Aegis" (ejis/egis);
+    // WakeGate decides whether an utterance is addressed at all, this
+    // list only strips the prefix before command parsing. Folded forms.
     private val wakeWords = listOf(
         "hey aegis", "ok aegis", "okay aegis", "oye aegis", "hola aegis",
-        "ねえアエギス", "アエギス", "aegis",
+        "oye ejis", "oye egis", "ねえアエギス", "アエギス",
+        "aegis", "ejis", "egis", "aeguis", "eguis",
     )
 
     fun fold(input: String): String =
@@ -35,10 +39,12 @@ object CommandParser {
             Normalizer.Form.NFC,
         )
 
-    fun hasWakeWord(input: String): Boolean {
-        val folded = fold(input)
-        return Regex("""\baegis\b""").containsMatchIn(folded) || folded.contains("アエギス")
-    }
+    /**
+     * Strict prefix check (see WakeGate): the wake word must start the
+     * utterance. A mid-sentence mention is conversation, not a command;
+     * accepting it anywhere made the avatar activate constantly.
+     */
+    fun hasWakeWord(input: String): Boolean = WakeGate.hasWakePrefix(input)
 
     fun stripWakeWord(input: String): String {
         var text = input.trim()

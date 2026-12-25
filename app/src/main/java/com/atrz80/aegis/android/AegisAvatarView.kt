@@ -6,8 +6,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
+import com.atrz80.aegis.core.AvatarAccent
+import com.atrz80.aegis.core.AvatarFace
 import com.atrz80.aegis.core.AvatarMode
-import kotlin.math.sin
 
 /**
  * The AEGIS face: a shield-ring with eyes and a mouth, drawn with plain
@@ -83,11 +84,15 @@ class AegisAvatarView(context: Context) : View(context) {
         val radius = minOf(width, height) / 2f * 0.86f
         if (radius <= 0f) return
 
-        val accent = when (mode) {
-            AvatarMode.LISTENING -> COLOR_LISTENING
-            AvatarMode.THINKING -> COLOR_THINKING
-            AvatarMode.SPEAKING -> COLOR_SPEAKING
-            else -> COLOR_IDLE
+        // Gesture parameters are pure core logic (AvatarFace, unit-tested):
+        // listening pulses with mic level, thinking scans its eyes,
+        // speaking moves its mouth, idle is still. This view only paints.
+        val face = AvatarFace.forMode(mode, level, phase)
+        val accent = when (face.accent) {
+            AvatarAccent.LISTENING -> COLOR_LISTENING
+            AvatarAccent.THINKING -> COLOR_THINKING
+            AvatarAccent.SPEAKING -> COLOR_SPEAKING
+            AvatarAccent.IDLE -> COLOR_IDLE
         }
 
         // Soft disc behind the face.
@@ -95,11 +100,7 @@ class AegisAvatarView(context: Context) : View(context) {
         canvas.drawCircle(cx, cy, radius, fillPaint)
 
         // Shield ring; pulses with voice level while listening.
-        val pulse = when (mode) {
-            AvatarMode.LISTENING -> 1f + 0.05f * level + 0.02f * sin(phase * 6f)
-            AvatarMode.SPEAKING -> 1f + 0.02f * sin(phase * 10f)
-            else -> 1f
-        }
+        val pulse = face.ringPulse
         ringPaint.color = accent
         ringPaint.strokeWidth = radius * 0.09f
         arcRect.set(cx - radius * pulse, cy - radius * pulse, cx + radius * pulse, cy + radius * pulse)
@@ -109,18 +110,14 @@ class AegisAvatarView(context: Context) : View(context) {
         // Eyes; they drift sideways while thinking.
         val eyeDx = radius * 0.34f
         val eyeY = cy - radius * 0.16f
-        val scan = if (mode == AvatarMode.THINKING) radius * 0.10f * sin(phase * 3f) else 0f
+        val scan = radius * face.eyeScan
         facePaint.color = accent
         canvas.drawCircle(cx - eyeDx + scan, eyeY, radius * 0.09f, facePaint)
         canvas.drawCircle(cx + eyeDx + scan, eyeY, radius * 0.09f, facePaint)
 
         // Mouth: an arc whose openness follows the speaking rhythm.
         val mouthY = cy + radius * 0.30f
-        val openness = when (mode) {
-            AvatarMode.SPEAKING -> 0.35f + 0.65f * kotlin.math.abs(sin(phase * 9f))
-            AvatarMode.LISTENING -> 0.25f + 0.5f * level
-            else -> 0.3f
-        }
+val openness = face.mouthOpen
         arcRect.set(
             cx - radius * 0.34f,
             mouthY - radius * 0.22f * openness,

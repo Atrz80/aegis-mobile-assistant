@@ -44,13 +44,21 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Espresso + UI Automator smoke tests (emulator)
+      # Virtualised voice environment (dedicated testing-agent lane):
+      # real app/service/overlay on an emulator, speech fully mocked
+      # (FakeSpeechInput corpus + FakeSpeechOutput), screenshots pulled
+      # as artifacts. API 35 / pixel_8 is the closest profile the CI
+      # image offers today to the owner's Pixel 9a (SDK 37 on device);
+      # bump api-level/profile when the runner image ships 37/pixel_9a.
+      - name: Espresso + UI Automator + virtualised voice tests (emulator)
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: 35
           target: google_apis
           arch: x86_64
-          profile: pixel_6
+          profile: pixel_8
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           # Two phases: the no-mic-permission test must run on a fresh
           # install, before any test grants RECORD_AUDIO. Revoking a
           # granted permission from instrumentation kills the app process
@@ -59,3 +67,20 @@ jobs:
           script: |
             gradle connectedDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.atrz80.aegis.VoiceWithoutMicPermissionEspressoTest
             gradle connectedDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.notClass=com.atrz80.aegis.VoiceWithoutMicPermissionEspressoTest
+            mkdir -p aegis-screenshots
+            adb pull /sdcard/Android/data/com.atrz80.aegis/files/aegis-screenshots/. aegis-screenshots/ || true
+            ls -la aegis-screenshots/ || true
+      - name: Upload emulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aegis-emulator-screenshots
+          path: aegis-screenshots/
+          if-no-files-found: ignore
+      - name: Upload instrumented test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aegis-instrumented-reports
+          path: app/build/reports/androidTests/
+          if-no-files-found: ignore

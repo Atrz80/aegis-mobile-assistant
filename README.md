@@ -59,13 +59,21 @@ Footprint: [docs/footprint.md](docs/footprint.md)
 
 ## Face & voice
 
-When invoked, an avatar face appears on screen: a shield-ring face drawn
-with plain Canvas vectors (no image assets), mouth animating while AEGIS
-speaks, ring pulsing while it listens. After **20 seconds** without
+When invoked, an avatar face appears in a screen corner: a shield-ring
+face drawn with plain Canvas vectors (no image assets), mouth animating
+while AEGIS speaks, ring pulsing while it listens, eyes scanning while
+it thinks. **Drag it** to whichever corner suits you — it snaps to the
+nearest edge and remembers the spot. After **20 seconds** without
 interaction it disappears; the service stays latent, waiting for the next
 "Aegis, ...". Showing it over other apps needs the optional
 "display over other apps" grant (system settings, never a popup);
 without it the face shows in-app only and nothing else changes.
+
+Burst-loop only activates on a wake *prefix* ("Aegis, ..."): ambient
+conversation, mid-sentence mentions and note-shaped speech without the
+prefix are ignored and never stored, with a short cooldown and duplicate
+suppression so it does not keep triggering in a lived-in room. Saying
+just "Aegis" opens a brief follow-up window for the next sentence.
 
 The speaking voice is configurable in-app: pitch and speed sliders
 (0.5x-2.0x) and voice selection from whatever voices the device's TTS
@@ -118,7 +126,7 @@ Install the APK, grant microphone permission, tap **Listen once** or
 
 ## Status
 
-Skeleton / MVP. Proven: pure-Kotlin core compiles and **61 unit +
+Skeleton / MVP. Proven: pure-Kotlin core compiles and **89 unit +
 integration tests pass** on the JVM (parser, bounded queue, bridges,
 limits, ES/EN/JA commands, reminder times, memory search, battery
 policy, debug-log bounds/redaction, ServiceGuard crash decisions, and a
