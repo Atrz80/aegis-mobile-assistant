@@ -217,6 +217,20 @@ class AegisService : Service() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             handler.post { startBurst() }; return
         }
+        // Never consume a burst inside the wake-gate cooldown: the
+        // transcript would only be discarded as IGNORE_COOLDOWN, and
+        // a legitimate command (e.g. the search whose read-back the
+        // echo suppression depends on) would be lost. Reschedule past
+        // the cooldown instead. Guarded here as well as in
+        // scheduleNextBurst because Handler delays run on a monotonic
+        // clock while the gate compares wall-clock millis, so a burst
+        // can land a few ms before the cooldown actually ends.
+        if (burstLoop && wakeGate.inCooldown(System.currentTimeMillis())) {
+            val waitMs = wakeGate.millisUntilCooldownEnd(System.currentTimeMillis())
+            log("I", "stt", "burst deferred for cooldown waitMs=$waitMs")
+            scheduleNextBurst(pauseOverrideMs = waitMs + COOLDOWN_BUFFER_MS)
+            return
+        }
         // The session owns the mic: refused while listening/processing/
         // speaking or inside the echo guard. A refused start schedules
         // nothing new — speaking-finished or the pending burst drives
@@ -498,12 +512,22 @@ class AegisService : Service() {
             ?: (BurstPolicy.pauseAfterMisses(consecutiveMisses) + extraPauseMs)
         // Echo guard: never reopen the mic over the TTS tail.
         val micFreeIn = session.millisUntilMicFree(System.currentTimeMillis()) ?: 0L
+        // Cooldown: never start a burst the wake gate would only
+        // discard (see startBurst). The short confirmation watchdog
+        // plus the burst pause is shorter than the 3 s cooldown, so
+        // without this the next real command is consumed and lost.
+        val cooldownIn = if (burstLoop) {
+            wakeGate.millisUntilCooldownEnd(System.currentTimeMillis())
+                .let { if (it > 0) it + COOLDOWN_BUFFER_MS else 0L }
+        } else {
+            0L
+        }
         val runnable = Runnable {
             pendingBurst = null
             startBurst()
         }
         pendingBurst = runnable
-        handler.postDelayed(runnable, maxOf(pause, micFreeIn))
+        handler.postDelayed(runnable, maxOf(pause, micFreeIn, cooldownIn))
     }
 
     /**
@@ -708,6 +732,10 @@ class AegisService : Service() {
         const val EXTRA_BURST_LOOP = "burst_loop"
         private const val NOTIFICATION_ID = 1001
         private const val LEVEL_THROTTLE_MS = 100L
+
+        // Past-the-boundary buffer when deferring a burst for the
+        // wake-gate cooldown (Handler monotonic vs wall-clock gate).
+        private const val COOLDOWN_BUFFER_MS = 50L
 
         /**
          * Virtualised-test seams. Null in production. Instrumented tests
