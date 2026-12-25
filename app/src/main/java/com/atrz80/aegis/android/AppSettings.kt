@@ -2,6 +2,7 @@ package com.atrz80.aegis.android
 
 import android.content.Context
 import com.atrz80.aegis.core.AegisSettings
+import com.atrz80.aegis.core.AvatarPosition
 import com.atrz80.aegis.core.DebugLog
 import java.io.File
 
@@ -27,12 +28,21 @@ class AppSettings(context: Context) {
             .apply()
     }
 
+    /** Persisted floating-avatar position; null = default corner. */
+    fun loadAvatarPosition(): AvatarPosition? =
+        AvatarPosition.decode(prefs.getString(KEY_AVATAR_POS, null))
+
+    fun saveAvatarPosition(position: AvatarPosition) {
+        prefs.edit().putString(KEY_AVATAR_POS, position.encode()).apply()
+    }
+
     companion object {
         private const val PREFS = "aegis-settings"
         private const val KEY_LANG = "language_tag"
         private const val KEY_BATTERY = "battery_guard"
         private const val KEY_SPEAK = "speak_confirmations"
         private const val KEY_DEBUG = "debug_enabled"
+        private const val KEY_AVATAR_POS = "avatar_position"
     }
 }
 
