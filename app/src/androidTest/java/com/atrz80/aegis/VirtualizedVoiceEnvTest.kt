@@ -23,6 +23,7 @@ import com.atrz80.aegis.android.MemoryStore
 import com.atrz80.aegis.core.FakeSpeechInput
 import com.atrz80.aegis.core.FakeSpeechOutput
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -137,6 +138,50 @@ class VirtualizedVoiceEnvTest {
             )
             screenshot("03-overlay-dragged-to-corner")
 
+            onView(withId(R.id.aegis_stop)).perform(scrollTo(), click())
+        }
+    }
+
+    /**
+     * Regression for "voice jumps constantly / weird things": a
+     * partial storm, a search read-back whose echo is a clear command
+     * ("recuerda comprar pilas..."), then errors 11/7. The echo must
+     * not re-store itself, the loop must survive the errors exactly
+     * once (no multiplied loops), and a later real command must land.
+     */
+    @Test fun ttsEchoPartialStormAndErrorsDoNotRetrigger() {
+        val marker = "eco${System.currentTimeMillis() % 100_000}"
+        val pilas = "pilas$marker"
+        // Stored text deliberately starts with a clear command verb,
+        // so the search read-back echo would re-trigger without
+        // session echo suppression + mic muting while speaking.
+        repeat(5) { fakeInput.enqueuePartial("aegis, recuerda recuerda comprar $pilas") }
+        fakeInput.enqueueTranscript("aegis, recuerda recuerda comprar $pilas")
+        fakeInput.enqueueTranscript("aegis, busca $pilas")
+        fakeInput.enqueueTranscript("recuerda comprar $pilas") // TTS echo
+        fakeInput.enqueueError(11) // server disconnected: quick retry
+        fakeInput.enqueueError(7) // no match: backoff, loop survives
+        fakeInput.enqueueTranscript("aegis, recuerda segundo$marker")
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            onView(withId(R.id.aegis_burst_loop)).perform(scrollTo(), click())
+
+            val landed = waitUntil(30_000) {
+                MemoryStore(context).allMemory()
+                    .any { it.text.contains("segundo$marker") }
+            }
+            assertTrue("command after echo/errors was not stored", landed)
+            assertEquals(
+                "TTS echo re-stored itself",
+                1,
+                MemoryStore(context).allMemory().count { it.text.contains(pilas) },
+            )
+            assertEquals(
+                "search read-back spoken more than once: ${fakeOutput.spoken}",
+                1,
+                fakeOutput.spoken.count { it.contains(pilas) },
+            )
+            screenshot("04-after-echo-partials-errors")
             onView(withId(R.id.aegis_stop)).perform(scrollTo(), click())
         }
     }
