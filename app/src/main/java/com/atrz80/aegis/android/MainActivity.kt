@@ -11,7 +11,10 @@ import android.widget.Button
 import android.widget.SeekBar
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.TextView
+import com.atrz80.aegis.core.MemorySearch
 import com.atrz80.aegis.core.AvatarMode
 
 /**
@@ -56,17 +59,24 @@ class MainActivity : Activity() {
             text = "Refresh memory & tasks"
             setOnClickListener { refresh() }
         }
-        output = TextView(this)
+        output = TextView(this).apply {
+            contentDescription = "Memory and delegated tasks"
+            accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
         // In-app avatar: the fallback when overlay permission is not granted,
         // and a preview of the face that appears over other apps.
         avatar = AegisAvatarView(this).apply {
             mode = AvatarMode.IDLE
             layoutParams = LinearLayout.LayoutParams(360, 360)
+            contentDescription = "AEGIS avatar face"
         }
         root.addView(title); root.addView(avatar)
         root.addView(listenOnce); root.addView(burstLoop)
         root.addView(stop); root.addView(refresh)
+        addSearchControls(root)
+        addSettingsControls(root)
         addVoiceControls(root)
+        addDebugControls(root)
         root.addView(Button(this).apply {
             text = "Allow avatar over other apps (optional)"
             setOnClickListener {
@@ -81,7 +91,109 @@ class MainActivity : Activity() {
         })
         root.addView(ScrollView(this@MainActivity).apply { addView(output) })
         setContentView(root)
+        ReminderScheduler.rescheduleAll(this)
         refresh()
+    }
+
+    /** Local memory search (same ranking as the voice SEARCH command). */
+    private fun addSearchControls(root: LinearLayout) {
+        val query = EditText(this).apply {
+            hint = "Search memory"
+            contentDescription = "Search memory query"
+        }
+        root.addView(query)
+        root.addView(Button(this).apply {
+            text = "Search memory"
+            contentDescription = "Search local memory"
+            setOnClickListener {
+                val hits = MemorySearch.search(
+                    store.allMemory().map {
+                        MemorySearch.Entry(it.id, it.kind, it.text, it.createdAtMillis)
+                    }, query.text.toString(), limit = 10)
+                output.text = if (hits.isEmpty()) "No matches."
+                else hits.joinToString("\n") { "[${it.kind}] ${it.text}" }
+            }
+        })
+    }
+
+    /** Language (STT/TTS), battery guard, spoken confirmations. Persisted. */
+    private fun addSettingsControls(root: LinearLayout) {
+        val settingsStore = AppSettings(this)
+        val languages = listOf("" to "Language: device default",
+            "es-ES" to "Language: Spanish", "en-US" to "Language: English",
+            "ja-JP" to "Language: Japanese")
+        root.addView(Button(this).apply {
+            fun label() {
+                val tag = settingsStore.load().languageTag
+                text = languages.firstOrNull { it.first == tag }?.second ?: "Language: $tag"
+            }
+            label()
+            contentDescription = "Cycle speech language"
+            setOnClickListener {
+                val current = settingsStore.load()
+                val idx = languages.indexOfFirst { it.first == current.languageTag }
+                val next = languages[(idx + 1).mod(languages.size)]
+                settingsStore.save(current.copy(languageTag = next.first))
+                label()
+            }
+        })
+        fun toggle(labelText: String, initial: Boolean, apply: (Boolean) -> Unit) {
+            root.addView(CheckBox(this).apply {
+                text = labelText
+                contentDescription = labelText
+                isChecked = initial
+                setOnCheckedChangeListener { _, checked -> apply(checked) }
+            })
+        }
+        val current = settingsStore.load()
+        toggle("Battery guard (stop burst-loop when low)", current.batteryGuard) {
+            settingsStore.save(settingsStore.load().copy(batteryGuard = it))
+        }
+        toggle("Speak confirmations", current.speakConfirmations) {
+            settingsStore.save(settingsStore.load().copy(speakConfirmations = it))
+        }
+    }
+
+    /**
+     * Debug mode: bounded event log (no transcripts/memory/task text),
+     * viewable here and exportable via share or app-external file.
+     */
+    private fun addDebugControls(root: LinearLayout) {
+        val settingsStore = AppSettings(this)
+        val debugLog = DebugLogStore(this)
+        root.addView(CheckBox(this).apply {
+            text = "Debug mode (event log)"
+            contentDescription = "Enable debug event log"
+            isChecked = settingsStore.load().debugEnabled
+            setOnCheckedChangeListener { _, checked ->
+                settingsStore.save(settingsStore.load().copy(debugEnabled = checked))
+                if (checked) debugLog.append("I", "debug", "enabled")
+            }
+        })
+        root.addView(Button(this).apply {
+            text = "View debug log"
+            contentDescription = "View debug log"
+            setOnClickListener { output.text = debugLog.tail() }
+        })
+        root.addView(Button(this).apply {
+            text = "Share / export debug log"
+            contentDescription = "Share or export debug log"
+            setOnClickListener {
+                val exported = debugLog.exportFile()
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "AEGIS debug log")
+                    putExtra(Intent.EXTRA_TEXT, debugLog.tail(20_000))
+                }
+                output.text = "Exported to: ${exported?.absolutePath ?: "(external storage unavailable)"}"
+                startActivity(Intent.createChooser(share, "Share AEGIS debug log"))
+            }
+        })
+        root.addView(Button(this).apply {
+            text = "Clear debug log"
+            contentDescription = "Clear debug log"
+            setOnClickListener { debugLog.clear(); output.text = "Debug log cleared." }
+        })
     }
 
     /** Pitch/rate sliders (0.5x-2.0x), voice cycling, and a spoken test. */
@@ -90,6 +202,7 @@ class MainActivity : Activity() {
         fun slider(label: String, value: Float, apply: (Float) -> Unit) {
             root.addView(TextView(this).apply { text = label })
             root.addView(SeekBar(this).apply {
+                contentDescription = label
                 max = 150 // 0..150 -> 0.50..2.00
                 progress = ((value - 0.5f) * 100).toInt().coerceIn(0, 150)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {

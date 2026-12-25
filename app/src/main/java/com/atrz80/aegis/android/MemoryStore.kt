@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.atrz80.aegis.core.Limits
 import com.atrz80.aegis.core.TaskStatus
 
-data class MemoryEntry(val id: Long, val kind: String, val text: String, val createdAtMillis: Long)
+data class MemoryEntry(val id: Long, val kind: String, val text: String, val createdAtMillis: Long, val dueAtMillis: Long? = null)
 data class StoredTask(val id: Long, val text: String, val createdAtMillis: Long, val status: TaskStatus)
 
 /**
@@ -15,12 +15,12 @@ data class StoredTask(val id: Long, val text: String, val createdAtMillis: Long,
  * from here; dispatch happens only through an explicitly configured bridge.
  */
 class MemoryStore(context: Context) :
-    SQLiteOpenHelper(context, "aegis.db", null, 1) {
+    SQLiteOpenHelper(context, "aegis.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE memory(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, " +
-                "text TEXT NOT NULL, created_at INTEGER NOT NULL)"
+                "text TEXT NOT NULL, created_at INTEGER NOT NULL, due_at INTEGER)"
         )
         db.execSQL(
             "CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, " +
@@ -29,12 +29,14 @@ class MemoryStore(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1: no migrations yet. Never drop user memory silently.
+        // v1 -> v2: reminder due times. Additive only; never drop memory.
+        if (oldVersion < 2) db.execSQL("ALTER TABLE memory ADD COLUMN due_at INTEGER")
     }
 
-    fun remember(kind: String, text: String): Long {
+    fun remember(kind: String, text: String, dueAtMillis: Long? = null): Long {
         val values = ContentValues().apply {
             put("kind", kind); put("text", Limits.boundText(text)); put("created_at", System.currentTimeMillis())
+            if (dueAtMillis != null) put("due_at", dueAtMillis)
         }
         val id = writableDatabase.insert("memory", null, values)
         // Bounded storage: prune oldest beyond the cap.
@@ -49,10 +51,52 @@ class MemoryStore(context: Context) :
         val out = mutableListOf<MemoryEntry>()
         readableDatabase.query("memory", null, null, null, null, null, "id DESC", Limits.clampRecent(limit).toString()).use { c ->
             while (c.moveToNext()) {
-                out.add(MemoryEntry(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3)))
+                out.add(MemoryEntry(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3), if (c.isNull(4)) null else c.getLong(4)))
             }
         }
         return out
+    }
+
+    /** Entries for core MemorySearch ranking (bounded by the store cap). */
+    fun allMemory(): List<MemoryEntry> {
+        val out = mutableListOf<MemoryEntry>()
+        readableDatabase.query("memory", null, null, null, null, null, "id DESC",
+            Limits.MAX_MEMORY_ENTRIES.toString()).use { c ->
+            while (c.moveToNext()) {
+                out.add(MemoryEntry(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3),
+                    if (c.isNull(4)) null else c.getLong(4)))
+            }
+        }
+        return out
+    }
+
+    fun pendingReminders(): List<MemoryEntry> {
+        val out = mutableListOf<MemoryEntry>()
+        readableDatabase.query("memory", null, "due_at IS NOT NULL AND due_at > ?",
+            arrayOf(System.currentTimeMillis().toString()), null, null, "due_at ASC", "100").use { c ->
+            while (c.moveToNext()) {
+                out.add(MemoryEntry(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3),
+                    if (c.isNull(4)) null else c.getLong(4)))
+            }
+        }
+        return out
+    }
+
+    fun markReminderFired(id: Long) {
+        val values = ContentValues().apply { putNull("due_at") }
+        writableDatabase.update("memory", values, "id=?", arrayOf(id.toString()))
+    }
+
+    fun taskCounts(): Map<TaskStatus, Int> {
+        val counts = mutableMapOf<TaskStatus, Int>()
+        readableDatabase.rawQuery("SELECT status, COUNT(*) FROM tasks GROUP BY status", null).use { c ->
+            while (c.moveToNext()) {
+                val status = runCatching { TaskStatus.valueOf(c.getString(0)) }
+                    .getOrDefault(TaskStatus.QUEUED)
+                counts[status] = (counts[status] ?: 0) + c.getInt(1)
+            }
+        }
+        return counts
     }
 
     fun enqueueTask(text: String): Long {
