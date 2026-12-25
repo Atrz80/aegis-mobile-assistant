@@ -1,45 +1,147 @@
 package com.atrz80.aegis.core
 
-enum class CommandType { REMEMBER, DELEGATE, REMIND, NOTE }
+import java.text.Normalizer
 
-data class ParsedCommand(val type: CommandType, val text: String, val raw: String)
+enum class CommandType { REMEMBER, DELEGATE, REMIND, NOTE, SEARCH, STATUS }
+enum class CommandLanguage { EN, ES, JA }
+
+data class ParsedCommand(
+    val type: CommandType,
+    val text: String,
+    val raw: String,
+    val language: CommandLanguage = CommandLanguage.EN,
+)
 
 /**
- * Pure, deterministic command parsing. No Android dependencies, fully unit-testable.
- * It deliberately does NOT pretend to understand free-form speech: it only
- * recognises a small set of explicit prefixes and treats everything else as a note.
+ * Pure, deterministic command parsing in English, Spanish and Japanese.
+ * No Android dependencies, fully unit-testable. It deliberately does NOT
+ * pretend to understand free-form speech: explicit prefixes only, anything
+ * else is a note. Matching is case/accent-insensitive for EN/ES (recognisers
+ * drop accents); Japanese has no spaces, so prefixes match at the start and
+ * trailing particles (、:：) are trimmed. Stored text keeps original wording.
  */
 object CommandParser {
-    private val wakeWords = listOf("aegis", "hey aegis", "ok aegis")
+    private val wakeWords = listOf(
+        "hey aegis", "ok aegis", "okay aegis", "oye aegis", "hola aegis",
+        "ねえアエギス", "アエギス", "aegis",
+    )
+
+    fun fold(input: String): String =
+        // Strip Latin accents; recompose so Japanese dakuten (ギ etc.)
+        // survives as one char and lengths stay aligned with the original.
+        Normalizer.normalize(
+            Normalizer.normalize(input.lowercase(), Normalizer.Form.NFD)
+                .replace(Regex("""[\p{Mn}&&[^\x{3099}\x{309A}]]+"""), ""),
+            Normalizer.Form.NFC,
+        )
+
+    fun hasWakeWord(input: String): Boolean {
+        val folded = fold(input)
+        return Regex("""\baegis\b""").containsMatchIn(folded) || folded.contains("アエギス")
+    }
 
     fun stripWakeWord(input: String): String {
         var text = input.trim()
+        val folded = fold(text)
         for (wake in wakeWords) {
-            if (text.lowercase().startsWith(wake)) {
-                text = text.substring(wake.length).trim().trimStart(',', ':', '-').trim()
+            if (folded.startsWith(wake)) {
+                text = text.substring(wake.length).trim()
+                    .trimStart(',', ':', '-', '、', '：').trim()
                 break
             }
         }
         return text
     }
 
+    private data class Prefix(val folded: String, val type: CommandType, val language: CommandLanguage)
+
+    private val prefixes = listOf(
+        // English
+        Prefix("ask my assistant to", CommandType.DELEGATE, CommandLanguage.EN),
+        Prefix("what did i say about", CommandType.SEARCH, CommandLanguage.EN),
+        Prefix("search memory for", CommandType.SEARCH, CommandLanguage.EN),
+        Prefix("remember that", CommandType.REMEMBER, CommandLanguage.EN),
+        Prefix("remind me to", CommandType.REMIND, CommandLanguage.EN),
+        Prefix("remind me about", CommandType.REMIND, CommandLanguage.EN),
+        Prefix("send task", CommandType.DELEGATE, CommandLanguage.EN),
+        Prefix("task status", CommandType.STATUS, CommandLanguage.EN),
+        Prefix("how are my tasks", CommandType.STATUS, CommandLanguage.EN),
+        Prefix("remember", CommandType.REMEMBER, CommandLanguage.EN),
+        Prefix("delegate", CommandType.DELEGATE, CommandLanguage.EN),
+        Prefix("remind me", CommandType.REMIND, CommandLanguage.EN),
+        Prefix("search for", CommandType.SEARCH, CommandLanguage.EN),
+        Prefix("note that", CommandType.NOTE, CommandLanguage.EN),
+        Prefix("note", CommandType.NOTE, CommandLanguage.EN),
+        // Spanish
+        Prefix("pidele a mi asistente que", CommandType.DELEGATE, CommandLanguage.ES),
+        Prefix("que dije sobre", CommandType.SEARCH, CommandLanguage.ES),
+        Prefix("busca en mi memoria", CommandType.SEARCH, CommandLanguage.ES),
+        Prefix("recuerda que", CommandType.REMEMBER, CommandLanguage.ES),
+        Prefix("recuerdame que", CommandType.REMIND, CommandLanguage.ES),
+        Prefix("recuerdame", CommandType.REMIND, CommandLanguage.ES),
+        Prefix("manda la tarea", CommandType.DELEGATE, CommandLanguage.ES),
+        Prefix("estado de tareas", CommandType.STATUS, CommandLanguage.ES),
+        Prefix("como van mis tareas", CommandType.STATUS, CommandLanguage.ES),
+        Prefix("recuerda", CommandType.REMEMBER, CommandLanguage.ES),
+        Prefix("delega", CommandType.DELEGATE, CommandLanguage.ES),
+        Prefix("avisame", CommandType.REMIND, CommandLanguage.ES),
+        Prefix("busca", CommandType.SEARCH, CommandLanguage.ES),
+        Prefix("apunta que", CommandType.NOTE, CommandLanguage.ES),
+        Prefix("apunta", CommandType.NOTE, CommandLanguage.ES),
+        Prefix("nota", CommandType.NOTE, CommandLanguage.ES),
+        // Japanese (no spaces; verb-first forms recognisers produce)
+        Prefix("アシスタントにお願い", CommandType.DELEGATE, CommandLanguage.JA),
+        Prefix("タスクを送って", CommandType.DELEGATE, CommandLanguage.JA),
+        Prefix("タスクの状態", CommandType.STATUS, CommandLanguage.JA),
+        Prefix("思い出させて", CommandType.REMIND, CommandLanguage.JA),
+        Prefix("リマインドして", CommandType.REMIND, CommandLanguage.JA),
+        Prefix("覚えておいて", CommandType.REMEMBER, CommandLanguage.JA),
+        Prefix("メモして", CommandType.NOTE, CommandLanguage.JA),
+        Prefix("探して", CommandType.SEARCH, CommandLanguage.JA),
+        Prefix("検索して", CommandType.SEARCH, CommandLanguage.JA),
+        Prefix("覚えて", CommandType.REMEMBER, CommandLanguage.JA),
+        Prefix("委任して", CommandType.DELEGATE, CommandLanguage.JA),
+        Prefix("お願い", CommandType.DELEGATE, CommandLanguage.JA),
+    ).sortedByDescending { it.folded.length }
+
     fun parse(input: String): ParsedCommand {
         val raw = input.trim().take(Limits.MAX_INPUT_CHARS)
         val text = stripWakeWord(raw)
-        val lower = text.lowercase()
-
-        fun after(prefix: String): String = text.substring(prefix.length).trim().trimStart(':', ',').trim()
-
-        return when {
-            lower.startsWith("remember that ") -> ParsedCommand(CommandType.REMEMBER, after("remember that"), raw)
-            lower.startsWith("remember ") -> ParsedCommand(CommandType.REMEMBER, after("remember"), raw)
-            lower.startsWith("delegate ") -> ParsedCommand(CommandType.DELEGATE, after("delegate"), raw)
-            lower.startsWith("ask my assistant to ") -> ParsedCommand(CommandType.DELEGATE, after("ask my assistant to"), raw)
-            lower.startsWith("send task ") -> ParsedCommand(CommandType.DELEGATE, after("send task"), raw)
-            lower.startsWith("remind me to ") -> ParsedCommand(CommandType.REMIND, after("remind me to"), raw)
-            lower.startsWith("remind me ") -> ParsedCommand(CommandType.REMIND, after("remind me"), raw)
-            lower.startsWith("note ") -> ParsedCommand(CommandType.NOTE, after("note"), raw)
-            else -> ParsedCommand(CommandType.NOTE, text, raw)
+        val folded = fold(text)
+        for (prefix in prefixes) {
+            val japanese = prefix.language == CommandLanguage.JA
+            val matches = if (japanese) {
+                folded.startsWith(prefix.folded)
+            } else {
+                folded == prefix.folded || folded.startsWith(prefix.folded + " ")
+            }
+            if (matches) {
+                val rest = if (japanese) {
+                    text.substring(prefix.folded.length)
+                        .trim().trimStart(',', ':', '、', '：', 'て').trim()
+                } else {
+                    dropWords(text, prefix.folded.split(' ').size)
+                }
+                return ParsedCommand(prefix.type, rest, raw, prefix.language)
+            }
         }
+        // Unprefixed Japanese speech is still Japanese: reply in kind.
+        val lang = if (text.any { it in '\u3040'..'\u30FF' || it in '\u4E00'..'\u9FFF' }) {
+            CommandLanguage.JA
+        } else {
+            CommandLanguage.EN
+        }
+        return ParsedCommand(CommandType.NOTE, text, raw, lang)
+    }
+
+    private fun dropWords(text: String, count: Int): String {
+        var idx = 0
+        var dropped = 0
+        while (dropped < count && idx < text.length) {
+            while (idx < text.length && text[idx].isWhitespace()) idx++
+            while (idx < text.length && !text[idx].isWhitespace()) idx++
+            dropped++
+        }
+        return text.substring(idx).trim().trimStart(':', ',').trim()
     }
 }
