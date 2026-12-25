@@ -1,7 +1,7 @@
 # Bridge options: getting tasks to your external assistant
 
 There is no public API that lets a third-party Android app submit tasks to a
-personal assistant (such as Muse) as if the user typed them. AEGIS is
+personal assistant as if the user typed them. AEGIS is
 honest about that and offers bridges the user controls:
 
 1. **File queue (implemented, default).** JSON lines appended to
