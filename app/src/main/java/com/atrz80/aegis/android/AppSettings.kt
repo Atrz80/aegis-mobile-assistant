@@ -49,8 +49,8 @@ class DebugLogStore(context: Context) {
 
     @Synchronized
     fun append(level: String, tag: String, message: String) {
-        if (!AppSettings(appContext).load().debugEnabled) return
         runCatching {
+            if (!AppSettings(appContext).load().debugEnabled) return
             if (file.exists() && file.length() > DebugLog.MAX_FILE_BYTES) {
                 val backup = File(appContext.filesDir, "aegis-debug.log.1")
                 backup.delete()

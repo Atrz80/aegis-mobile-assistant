@@ -4,7 +4,11 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -22,6 +26,7 @@ import com.atrz80.aegis.core.Feedback
 import com.atrz80.aegis.core.FileQueueBridge
 import com.atrz80.aegis.core.MemorySearch
 import com.atrz80.aegis.core.ReminderTime
+import com.atrz80.aegis.core.ServiceGuard
 import java.time.ZoneId
 import com.atrz80.aegis.core.AegisTask
 import java.io.File
@@ -41,56 +46,116 @@ class AegisService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private val handler = Handler(Looper.getMainLooper())
     private var burstLoop = false
-    private lateinit var store: MemoryStore
-    private lateinit var overlay: AvatarOverlay
-    private lateinit var speaker: AegisSpeaker
-    private lateinit var debugLog: DebugLogStore
+    private var store: MemoryStore? = null
+    private var overlay: AvatarOverlay? = null
+    private var speaker: AegisSpeaker? = null
+    private var debugLog: DebugLogStore? = null
+    @Volatile private var destroyed = false
     private var consecutiveMisses = 0
     private var sessionStartedAt = 0L
 
     override fun onCreate() {
         super.onCreate()
-        store = MemoryStore(this)
-        debugLog = DebugLogStore(this)
-        overlay = AvatarOverlay(this)
-        speaker = AegisSpeaker(this) { speaking ->
-            // Mouth animates while speaking; then idle -> 20 s auto-hide.
-            overlay.setMode(if (speaking) AvatarMode.SPEAKING else AvatarMode.IDLE)
-        }
+        // Never let init crash the process: each piece is optional.
+        runCatching { store = MemoryStore(this) }
+        runCatching { debugLog = DebugLogStore(this) }
+        runCatching { overlay = AvatarOverlay(this) }
+        runCatching {
+            speaker = AegisSpeaker(this) { speaking ->
+                runCatching {
+                    overlay?.setMode(if (speaking) AvatarMode.SPEAKING else AvatarMode.IDLE)
+                }
+            }
+        }.onFailure { log("E", "tts", "init ${ServiceGuard.errorLabel(it)}") }
+    }
+
+    private fun log(level: String, tag: String, message: String) {
+        runCatching { debugLog?.append(level, tag, message) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         burstLoop = intent?.getBooleanExtra(EXTRA_BURST_LOOP, false) ?: false
         if (sessionStartedAt == 0L) sessionStartedAt = System.currentTimeMillis()
-        debugLog.append("I", "service", "start burstLoop=$burstLoop")
-        startForeground(NOTIFICATION_ID, buildNotification())
+        log("I", "service", "start burstLoop=$burstLoop sdk=${Build.VERSION.SDK_INT}")
+        // Android 14/15: mic FGS without RECORD_AUDIO already granted throws
+        // SecurityException in startForeground(). Check first, stop cleanly.
+        val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val recognizerAvailable = runCatching {
+            SpeechRecognizer.isRecognitionAvailable(this)
+        }.getOrDefault(false)
+        when (ServiceGuard.decideStart(hasMic, recognizerAvailable)) {
+            ServiceGuard.StartDecision.STOP_NO_MIC_PERMISSION -> {
+                log("E", "service", "no RECORD_AUDIO permission, stopping")
+                stopSelf(); return START_NOT_STICKY
+            }
+            ServiceGuard.StartDecision.STOP_NO_RECOGNIZER -> {
+                log("E", "service", "no speech recognizer, stopping")
+                stopSelf(); return START_NOT_STICKY
+            }
+            ServiceGuard.StartDecision.START -> Unit
+        }
+        if (!startForegroundSafely()) {
+            stopSelf(); return START_NOT_STICKY
+        }
         startBurst()
-        return START_STICKY
+        // NOT_STICKY: a sticky background restart of a mic FGS is exactly
+        // what Android 14/15 blocks (and crashes on). User restarts it.
+        return START_NOT_STICKY
+    }
+
+    private fun startForegroundSafely(): Boolean = runCatching {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Explicit type is required on Android 14+ (targetSdk 35).
+            startForeground(
+                NOTIFICATION_ID, notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        true
+    }.getOrElse {
+        log("E", "service", "startForeground ${ServiceGuard.errorLabel(it)}")
+        false
     }
 
     override fun onDestroy() {
+        destroyed = true
         burstLoop = false
-        handler.removeCallbacksAndMessages(null)
-        recognizer?.destroy()
+        runCatching { handler.removeCallbacksAndMessages(null) }
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }
         recognizer = null
-        overlay.destroy()
-        speaker.shutdown()
+        runCatching { overlay?.destroy() }
+        runCatching { speaker?.shutdown() }
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun startBurst() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            store.remember("error", "Speech recognition not available on this device")
-            stopSelf()
-            return
+        if (destroyed) return
+        // SpeechRecognizer must be created/used on the main thread.
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { startBurst() }; return
         }
-        recognizer?.destroy()
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-            setRecognitionListener(listener)
-            if (!burstLoop) overlay.show(AvatarMode.LISTENING)
-            startListening(recognizerIntent())
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED) {
+            log("E", "stt", "mic permission lost, stopping"); stopSelf(); return
+        }
+        runCatching {
+            recognizer?.cancel(); recognizer?.destroy(); recognizer = null
+            val created = SpeechRecognizer.createSpeechRecognizer(this)
+            recognizer = created
+            created.setRecognitionListener(listener)
+            if (!burstLoop) runCatching { overlay?.show(AvatarMode.LISTENING) }
+            created.startListening(recognizerIntent())
+        }.onFailure {
+            log("E", "stt", "start ${ServiceGuard.errorLabel(it)}")
+            recognizer = null
+            scheduleNextBurst(extraPauseMs = 3_000L)
         }
     }
 
@@ -106,50 +171,54 @@ class AegisService : Service() {
 
     private val listener = object : RecognitionListener {
         override fun onResults(results: Bundle?) {
-            val heard = results
-                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()
-                ?.trim()
-                .orEmpty()
-            if (heard.isNotEmpty()) handleUtterance(heard)
+            runCatching {
+                val heard = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim().orEmpty()
+                if (heard.isNotEmpty()) handleUtterance(heard)
+            }.onFailure { log("E", "stt", "results ${ServiceGuard.errorLabel(it)}") }
             scheduleNextBurst()
         }
 
         override fun onError(error: Int) {
-            // NO_MATCH / SPEECH_TIMEOUT are normal: back off and retry.
             consecutiveMisses++
-            debugLog.append("W", "stt", "error=$error misses=$consecutiveMisses")
-            scheduleNextBurst()
+            log("W", "stt", "error=$error misses=$consecutiveMisses")
+            if (ServiceGuard.isFatalRecognizerError(error)) {
+                log("E", "stt", "fatal error=$error, stopping"); stopSelf(); return
+            }
+            scheduleNextBurst(extraPauseMs = ServiceGuard.extraPauseMs(error))
         }
 
         override fun onReadyForSpeech(params: Bundle?) {}
         override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) { overlay.setLevel((rmsdB / 10f).coerceIn(0f, 1f)) }
+        override fun onRmsChanged(rmsdB: Float) { runCatching { overlay?.setLevel((rmsdB / 10f).coerceIn(0f, 1f)) } }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
         override fun onPartialResults(partialResults: Bundle?) {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
-    private fun scheduleNextBurst() {
+    private fun scheduleNextBurst(extraPauseMs: Long = 0L) {
+        if (destroyed) return
         if (!burstLoop) { stopSelf(); return }
         val settings = AppSettings(this).load()
         if (BurstPolicy.sessionExpired(sessionStartedAt, System.currentTimeMillis())) {
-            debugLog.append("I", "service", "session cap reached, stopping")
+            log("I", "service", "session cap reached, stopping")
             stopSelf(); return
         }
         val (level, charging) = batteryState()
         if (BurstPolicy.shouldStopForBattery(level, charging, settings.batteryGuard)) {
-            debugLog.append("W", "battery", "low level=$level, stopping")
-            if (settings.speakConfirmations) speaker.speak(Feedback.lowBattery())
+            log("W", "battery", "low level=$level, stopping")
+            if (settings.speakConfirmations) runCatching { speaker?.speak(Feedback.lowBattery()) }
             stopSelf(); return
         }
-        handler.postDelayed({ startBurst() }, BurstPolicy.pauseAfterMisses(consecutiveMisses))
+        handler.postDelayed({ startBurst() }, BurstPolicy.pauseAfterMisses(consecutiveMisses) + extraPauseMs)
     }
 
     private fun batteryState(): Pair<Int, Boolean> {
-        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            ?: return 100 to true
+        val intent = runCatching {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return 100 to true
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
         val percent = if (level >= 0 && scale > 0) level * 100 / scale else 100
@@ -168,23 +237,23 @@ class AegisService : Service() {
         consecutiveMisses = 0
         // Invoked: face appears (overlay if granted, else nothing breaks —
         // MainActivity shows the in-app avatar) and AEGIS confirms aloud.
-        overlay.show(AvatarMode.THINKING)
+        runCatching { overlay?.show(AvatarMode.THINKING) }
         val command = CommandParser.parse(heard)
         val settings = AppSettings(this).load()
         // Event only: type + language, never the transcript itself.
-        debugLog.append("I", "command", "type=${command.type} lang=${command.language}")
-        fun say(text: String) { if (settings.speakConfirmations) speaker.speak(text) }
+        log("I", "command", "type=${command.type} lang=${command.language}")
+        fun say(text: String) { if (settings.speakConfirmations) runCatching { speaker?.speak(text) } }
         when (command.type) {
             CommandType.REMEMBER, CommandType.NOTE -> {
-                store.remember(command.type.name.lowercase(), command.text)
+                store?.remember(command.type.name.lowercase(), command.text)
                 say(Feedback.stored(command.language))
             }
             CommandType.REMIND -> {
                 val parsed = ReminderTime.extract(
                     command.text, System.currentTimeMillis(), ZoneId.systemDefault())
-                val id = store.remember("remind", parsed.text, parsed.dueAtMillis)
+                val id = store?.remember("remind", parsed.text, parsed.dueAtMillis) ?: -1L
                 if (parsed.dueAtMillis != null) {
-                    ReminderScheduler.schedule(this, id, parsed.text, parsed.dueAtMillis)
+                    runCatching { ReminderScheduler.schedule(this, id, parsed.text, parsed.dueAtMillis) }
                     say(Feedback.reminderSet(command.language))
                 } else {
                     say(Feedback.stored(command.language))
@@ -192,21 +261,21 @@ class AegisService : Service() {
             }
             CommandType.SEARCH -> {
                 val hits = MemorySearch.search(
-                    store.allMemory().map {
+                    store?.allMemory().orEmpty().map {
                         MemorySearch.Entry(it.id, it.kind, it.text, it.createdAtMillis)
                     }, command.text)
                 say(hits.firstOrNull()?.text ?: Feedback.notFound(command.language))
             }
-            CommandType.STATUS -> say(Feedback.taskStatus(store.taskCounts(), command.language))
+            CommandType.STATUS -> say(Feedback.taskStatus(store?.taskCounts().orEmpty(), command.language))
             CommandType.DELEGATE -> {
-                val id = store.enqueueTask(command.text)
+                val id = store?.enqueueTask(command.text) ?: -1L
                 val ok = dispatchViaFileQueue(id, command.text)
                 say(Feedback.delegated(command.language, ok))
             }
         }
         // If TTS is unavailable the speaking callback never fires; go idle
         // so the 20 s hide countdown still runs. Service stays latent.
-        overlay.setMode(AvatarMode.IDLE)
+        runCatching { overlay?.setMode(AvatarMode.IDLE) }
     }
 
     /**
@@ -215,24 +284,30 @@ class AegisService : Service() {
      * See docs/bridge-options.md for email / HTTP / shared-space alternatives.
      */
     private fun dispatchViaFileQueue(id: Long, text: String): Boolean {
-        val queueFile = File(getExternalFilesDir(null), "aegis-task-queue.jsonl")
-        val result = FileQueueBridge(queueFile)
-            .dispatch(AegisTask(id = id, text = text, createdAtMillis = System.currentTimeMillis()))
-        store.setTaskStatus(
+        val dir = runCatching { getExternalFilesDir(null) }.getOrNull() ?: filesDir
+        val queueFile = File(dir, "aegis-task-queue.jsonl")
+        val result = runCatching {
+            FileQueueBridge(queueFile)
+                .dispatch(AegisTask(id = id, text = text, createdAtMillis = System.currentTimeMillis()))
+        }.getOrElse {
+            log("E", "delegate", ServiceGuard.errorLabel(it))
+            com.atrz80.aegis.core.BridgeResult(false, "bridge error")
+        }
+        runCatching { store?.setTaskStatus(
             id,
             if (result.ok) com.atrz80.aegis.core.TaskStatus.DISPATCHED
             else com.atrz80.aegis.core.TaskStatus.FAILED
-        )
-        debugLog.append("I", "delegate", "id=$id ok=${result.ok}")
+        ) }
+        log("I", "delegate", "id=$id ok=${result.ok}")
         return result.ok
     }
 
     private fun buildNotification(): Notification {
         val channelId = "aegis-listening"
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
+        runCatching { manager?.createNotificationChannel(
             NotificationChannel(channelId, "AEGIS listening", NotificationManager.IMPORTANCE_LOW)
-        )
+        ) }
         return Notification.Builder(this, channelId)
             .setContentTitle("AEGIS is listening in bursts")
             .setContentText(if (burstLoop) "Say \"Aegis, ...\" to give a command" else "Listening for one command")

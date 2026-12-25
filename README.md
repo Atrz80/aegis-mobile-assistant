@@ -29,7 +29,7 @@ and delegates real tasks to an external assistant through a queue/bridge.
 
 ## The bridge problem (read this)
 
-Delegating to an external assistant (for example Muse) has no public
+Delegating to an external assistant has no public
 "send a task as the user" API. AEGIS therefore ships **bridge options**, not
 magic. See [docs/bridge-options.md](docs/bridge-options.md):
 
@@ -107,7 +107,8 @@ emulator with a speech recognition service.
 ```bash
 # Generate the Gradle wrapper once (not committed as a binary):
 gradle wrapper --gradle-version 8.9
-./gradlew testDebugUnitTest   # unit tests for parser, queue, bridges
+./gradlew testDebugUnitTest jacocoDebugReport  # unit + Robolectric + coverage
+./gradlew connectedDebugAndroidTest            # Espresso/UI Automator (emulator)
 ./gradlew assembleDebug       # debug APK
 ```
 
@@ -116,14 +117,18 @@ Install the APK, grant microphone permission, tap **Listen once** or
 
 ## Status
 
-Skeleton / MVP. Proven: pure-Kotlin core compiles and **55 unit +
+Skeleton / MVP. Proven: pure-Kotlin core compiles and **61 unit +
 integration tests pass** on the JVM (parser, bounded queue, bridges,
 limits, ES/EN/JA commands, reminder times, memory search, battery
-policy, debug-log bounds/redaction, and a voice→parse→queue→bridge-file→read-back round trip);
-worst-case full queue measured at ~0.9 MB heap. See
-[docs/footprint.md](docs/footprint.md). Not yet proven: Android build
-(APK) and behaviour/battery on a real device — that is the next step,
-and this README will be updated with what actually happens there.
+policy, debug-log bounds/redaction, ServiceGuard crash decisions, and a
+voice→parse→queue→bridge-file→read-back round trip); worst-case full
+queue measured at ~0.9 MB heap. See [docs/footprint.md](docs/footprint.md).
+Test gate (Robolectric, Espresso, UI Automator, JaCoCo, CI emulator):
+[docs/testing.md](docs/testing.md). Crash hardening after a Pixel voice
+crash: mic permission checked before the microphone foreground service
+starts, explicit FGS type, non-sticky service, guarded recognizer/TTS/
+overlay. Not yet proven: that build on the real Pixel (Play Protect,
+recognizer/TTS quality, battery) — debug logs are the evidence channel.
 
 ## License
 

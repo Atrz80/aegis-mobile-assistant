@@ -28,13 +28,13 @@ Think Google Assistant's shape, with a stronger back end:
    local SQLite memory and tracking. No model, no network, no account.
    This is deliberately small — see docs/footprint.md for the bounds.
 2. **Power layer (delegation).** `delegate ...` hands real work to an
-   external assistant (e.g. Muse) that has tools, memory and context the
+   external assistant that has tools, memory and context the
    phone app does not: email, calendar, research, code, follow-ups.
    AEGIS tracks each delegated task's status locally.
 
-Honest constraint: there is **no public Muse API to send a task as the
+Honest constraint: there is **no public API in that assistant to send a task as the
 user**, so the power layer connects through a bridge the user configures
 (file queue, HTTPS webhook, email/shared-space patterns — see
-docs/bridge-options.md). AEGIS never claims a direct Muse integration
+docs/bridge-options.md). AEGIS never claims a a direct integration with any specific assistant
 that does not exist; if such an API appears, it becomes just another
 `TaskBridge` implementation.

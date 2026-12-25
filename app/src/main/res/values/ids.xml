@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="aegis_scroll" type="id" />
+    <item name="aegis_title" type="id" />
+    <item name="aegis_avatar" type="id" />
+    <item name="aegis_listen_once" type="id" />
+    <item name="aegis_burst_loop" type="id" />
+    <item name="aegis_stop" type="id" />
+    <item name="aegis_refresh" type="id" />
+    <item name="aegis_output" type="id" />
+    <item name="aegis_search_query" type="id" />
+    <item name="aegis_search_button" type="id" />
+    <item name="aegis_language" type="id" />
+    <item name="aegis_battery_guard" type="id" />
+    <item name="aegis_speak_confirmations" type="id" />
+    <item name="aegis_voice_pitch_label" type="id" />
+    <item name="aegis_voice_pitch" type="id" />
+    <item name="aegis_voice_speed_label" type="id" />
+    <item name="aegis_voice_speed" type="id" />
+    <item name="aegis_next_voice" type="id" />
+    <item name="aegis_test_voice" type="id" />
+    <item name="aegis_debug_toggle" type="id" />
+    <item name="aegis_debug_view" type="id" />
+    <item name="aegis_debug_share" type="id" />
+    <item name="aegis_debug_clear" type="id" />
+    <item name="aegis_overlay_permission" type="id" />
+</resources>
