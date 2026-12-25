@@ -1,10 +1,13 @@
 package com.atrz80.aegis.android
 
+import com.atrz80.aegis.R
 import android.view.View
+import com.atrz80.aegis.R
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.TextView
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -44,6 +47,26 @@ class MainActivityRobolectricTest {
         walk(activity.window.decorView)
         assertNotNull(stop)
         stop!!.performClick() // must not throw even if service never started
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun controlIdsAreUnique() {
+        // Regression: substring matchers were ambiguous in Espresso
+        // because several views contain "AEGIS" / "burst-loop". Every
+        // control must carry a unique ID for the instrumented tests.
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        val ids = mutableListOf<Int>()
+        fun walk(view: View) {
+            if (view.id != View.NO_ID) ids += view.id
+            if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
+        }
+        walk(activity.window.decorView)
+        assertEquals("duplicate view IDs: $ids", ids.size, ids.toSet().size)
+        listOf(
+            R.id.aegis_title, R.id.aegis_listen_once, R.id.aegis_burst_loop,
+            R.id.aegis_stop, R.id.aegis_refresh, R.id.aegis_output,
+        ).forEach { assertTrue("missing view id $it", it in ids) }
         controller.pause().stop().destroy()
     }
 }
