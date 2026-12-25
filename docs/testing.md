@@ -35,3 +35,15 @@ Play Protect acceptance, real SpeechRecognizer/TTS quality (ES/JA),
 overlay over other apps, mic foreground-service behaviour under
 Android 14/15 background rules, battery/RAM. Debug mode logs are the
 evidence channel for those.
+
+## Voice fixtures (synthetic, no recordings)
+
+`VoicePhraseCorpusTest` holds the owner's everyday Spanish commands
+(recuerda, recuérdame en X, delega, busca, estado, nota), accent-dropped
+recogniser forms and Japanese variants as **text transcripts only**.
+No voice recordings are stored or cloned; a synthetic TTS voice may
+speak a line for on-device smoke checks, but the gate runs on text so
+manual voice testing is not required. Default language is es-ES.
+STT resilience is covered too: error 7 (no match) and 11 (server
+disconnected) retry with exponential backoff to the 30 s cap, fatal
+errors stop cleanly.
