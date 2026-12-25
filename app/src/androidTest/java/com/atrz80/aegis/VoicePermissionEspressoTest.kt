@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.NoMatchingViewException
+import androidx.test.espresso.PerformException
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
@@ -17,6 +19,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.atrz80.aegis.android.MainActivity
+import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +37,16 @@ import java.util.regex.Pattern
  * grants RECORD_AUDIO: CI runs this class first in its own
  * connectedDebugAndroidTest invocation, then the rest of the suite.
  * Granting, by contrast, is safe in-process.
+ *
+ * Focus flake: tapping a voice button raises the system permission
+ * dialog, which steals window focus from the activity. Espresso then
+ * fails the *next* click/check with NoMatchingViewException /
+ * RootViewWithoutFocus ("window focus = false") if focus has not come
+ * back yet after the dialog is dismissed, especially on a slow
+ * emulator. All clicks here therefore go through [robustClick]: wait
+ * for window focus, dismiss any permission dialog first, retry the
+ * Espresso click, and fall back to a UiAutomator click (which does not
+ * need the activity window to hold Espresso focus).
  */
 private fun micGranted(): Boolean {
     val context = ApplicationProvider.getApplicationContext<Context>()
@@ -48,16 +61,104 @@ private fun grantMicPermission() {
         .forEach { instrumentation.uiAutomation.grantRuntimePermission(pkg, it) }
 }
 
-/** Dismiss up to [maxDialogs] sequential system permission dialogs. */
-private fun dismissPermissionDialogs(maxDialogs: Int = 3) {
-    val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+private fun device(): UiDevice =
+    UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+
+/**
+ * Dismiss up to [maxDialogs] sequential system permission dialogs.
+ * Returns true if at least one dialog was actually dismissed, which
+ * also proves the tap that raised it landed.
+ */
+private fun dismissPermissionDialogs(maxDialogs: Int = 3, waitMs: Long = 5_000): Boolean {
     val deny = By.text(Pattern.compile("(?i)don.t allow|deny"))
+    var dismissed = false
     repeat(maxDialogs) {
-        val shown = device.wait(Until.hasObject(deny), 5_000)
-        if (!shown) return
-        device.findObject(deny)?.click()
-        device.wait(Until.gone(deny), 5_000)
+        if (!device().wait(Until.hasObject(deny), waitMs)) return dismissed
+        device().findObject(deny)?.click()
+        device().wait(Until.gone(deny), 5_000)
+        dismissed = true
     }
+    return dismissed
+}
+
+/** Poll until the activity window holds focus again (or time out). */
+private fun waitForWindowFocus(
+    scenario: ActivityScenario<MainActivity>,
+    timeoutMs: Long = 10_000,
+): Boolean {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (System.currentTimeMillis() < deadline) {
+        var focused = false
+        scenario.onActivity { focused = it.window.decorView.hasWindowFocus() }
+        if (focused) {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            return true
+        }
+        Thread.sleep(200)
+    }
+    return false
+}
+
+/**
+ * Click [viewId] (resource name [resName]) tolerating permission-dialog
+ * focus theft: dismiss dialogs, wait for focus, try Espresso, and on
+ * NoMatchingView/Perform failure either accept the click if it raised
+ * a dialog (tap landed) or fall back to UiAutomator, retrying the
+ * whole sequence a few times before failing.
+ */
+private fun robustClick(
+    scenario: ActivityScenario<MainActivity>,
+    viewId: Int,
+    resName: String,
+) {
+    val pkg = ApplicationProvider.getApplicationContext<Context>().packageName
+    var lastError: Throwable? = null
+    repeat(3) {
+        // A leftover dialog from a previous tap owns focus; clear it.
+        dismissPermissionDialogs(waitMs = 1_500)
+        waitForWindowFocus(scenario)
+        try {
+            onView(withId(viewId)).perform(scrollTo(), click())
+            return
+        } catch (e: NoMatchingViewException) {
+            lastError = e
+        } catch (e: PerformException) {
+            lastError = e
+        }
+        // The Espresso click may still have landed and raised the
+        // permission dialog, which is what stole focus. If so, done.
+        if (dismissPermissionDialogs(waitMs = 2_000)) return
+        // UiAutomator fallback: works without Espresso window focus.
+        val target = device().wait(Until.findObject(By.res(pkg, resName)), 5_000)
+        if (target != null && target.click()) {
+            device().waitForIdle(2_000)
+            return
+        }
+        Thread.sleep(500)
+    }
+    fail("Could not click $resName after retries: $lastError")
+}
+
+/** Title visibility with the same focus/dialog tolerance as clicks. */
+private fun assertTitleDisplayed(scenario: ActivityScenario<MainActivity>) {
+    var lastError: Throwable? = null
+    repeat(3) {
+        dismissPermissionDialogs(waitMs = 1_500)
+        waitForWindowFocus(scenario)
+        try {
+            onView(withId(R.id.aegis_title)).perform(scrollTo())
+                .check(matches(isDisplayed()))
+            return
+        } catch (e: NoMatchingViewException) {
+            lastError = e
+        } catch (e: PerformException) {
+            lastError = e
+        } catch (e: AssertionError) {
+            lastError = e
+        }
+        Thread.sleep(500)
+    }
+    fail("Title not displayed after retries: $lastError")
 }
 
 @RunWith(AndroidJUnit4::class)
@@ -72,16 +173,14 @@ class VoiceWithoutMicPermissionEspressoTest {
             "RECORD_AUDIO already granted; run this class first on a fresh install",
             !micGranted(),
         )
-        ActivityScenario.launch(MainActivity::class.java).use {
-            onView(withId(R.id.aegis_listen_once)).perform(scrollTo(), click())
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            robustClick(scenario, R.id.aegis_listen_once, "aegis_listen_once")
             dismissPermissionDialogs()
-            onView(withId(R.id.aegis_title)).perform(scrollTo())
-                .check(matches(isDisplayed()))
+            assertTitleDisplayed(scenario)
 
-            onView(withId(R.id.aegis_burst_loop)).perform(scrollTo(), click())
+            robustClick(scenario, R.id.aegis_burst_loop, "aegis_burst_loop")
             dismissPermissionDialogs()
-            onView(withId(R.id.aegis_title)).perform(scrollTo())
-                .check(matches(isDisplayed()))
+            assertTitleDisplayed(scenario)
         }
     }
 }
@@ -91,18 +190,15 @@ class VoiceWithMicPermissionEspressoTest {
 
     @Test fun listenButtonsWithMicPermissionDoNotCrash() {
         grantMicPermission()
-        ActivityScenario.launch(MainActivity::class.java).use {
-            onView(withId(R.id.aegis_listen_once)).perform(scrollTo(), click())
-            onView(withId(R.id.aegis_title)).perform(scrollTo())
-                .check(matches(isDisplayed()))
-            onView(withId(R.id.aegis_stop)).perform(scrollTo(), click())
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            robustClick(scenario, R.id.aegis_listen_once, "aegis_listen_once")
+            assertTitleDisplayed(scenario)
+            robustClick(scenario, R.id.aegis_stop, "aegis_stop")
 
-            onView(withId(R.id.aegis_burst_loop)).perform(scrollTo(), click())
-            onView(withId(R.id.aegis_title)).perform(scrollTo())
-                .check(matches(isDisplayed()))
-            onView(withId(R.id.aegis_stop)).perform(scrollTo(), click())
-            onView(withId(R.id.aegis_title)).perform(scrollTo())
-                .check(matches(isDisplayed()))
+            robustClick(scenario, R.id.aegis_burst_loop, "aegis_burst_loop")
+            assertTitleDisplayed(scenario)
+            robustClick(scenario, R.id.aegis_stop, "aegis_stop")
+            assertTitleDisplayed(scenario)
         }
     }
 }
