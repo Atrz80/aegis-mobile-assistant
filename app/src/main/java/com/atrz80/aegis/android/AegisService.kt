@@ -29,6 +29,11 @@ import com.atrz80.aegis.core.ReminderTime
 import com.atrz80.aegis.core.ServiceGuard
 import com.atrz80.aegis.core.SpeechInput
 import com.atrz80.aegis.core.SpeechOutput
+import com.atrz80.aegis.core.FinalDecision
+import com.atrz80.aegis.core.ModeDebouncer
+import com.atrz80.aegis.core.PartialDecision
+import com.atrz80.aegis.core.SessionState
+import com.atrz80.aegis.core.VoiceSession
 import com.atrz80.aegis.core.WakeDecision
 import com.atrz80.aegis.core.WakeGate
 import com.atrz80.aegis.core.OfflineModels
@@ -51,6 +56,18 @@ import java.io.File
  * activating on room conversation. A visible notification is always
  * shown while
  * the service runs — no covert listening.
+ *
+ * One [VoiceSession] state machine owns the microphone: only IDLE may
+ * start a burst (duplicate starts/loops are refused), callbacks carry
+ * the burst generation (stale ones schedule nothing), the mic stays
+ * muted while TTS speaks plus an echo guard, echo of AEGIS's own
+ * voice is dropped before the wake gate, partial storms show the
+ * listening face once per burst, and avatar mode flips are debounced
+ * ([ModeDebouncer]). That is the fix for the on-device report that
+ * voice communication "jumped constantly and did weird things":
+ * previously every callback scheduled another burst, the mic reopened
+ * ~1 s after a command while the confirmation was still speaking,
+ * and every partial re-showed the face.
  */
 class AegisService : Service() {
 
@@ -62,6 +79,13 @@ class AegisService : Service() {
     private var overlay: AvatarOverlay? = null
     private var speaker: SpeechOutput? = null
     private val wakeGate = WakeGate()
+    // Single owner of the mic/loop; see VoiceSession for the rules.
+    private val session = VoiceSession()
+    private val avatarDebouncer = ModeDebouncer()
+    private var pendingBurst: Runnable? = null
+    private var speakingWatchdog: Runnable? = null
+    private var avatarFlush: Runnable? = null
+    private var lastLevelAtMillis = 0L
     private var debugLog: DebugLogStore? = null
     @Volatile private var destroyed = false
     private var consecutiveMisses = 0
@@ -69,7 +93,6 @@ class AegisService : Service() {
     // Last partial transcript of the current burst, for salvage when
     // the recogniser errors (7/6) after hearing a usable command.
     private var lastPartial: String = ""
-    private var partialWakeLogged = false
     private var sessionStartedAt = 0L
 
     override fun onCreate() {
@@ -83,9 +106,10 @@ class AegisService : Service() {
         speechOutputOverride?.let { speaker = it }
         if (speaker == null) runCatching {
             speaker = AegisSpeaker(this) { speaking ->
-                runCatching {
-                    overlay?.setMode(if (speaking) AvatarMode.SPEAKING else AvatarMode.IDLE)
-                }
+                // Session entered SPEAKING before audio started (mic
+                // muted in say()); the engine callback only ends it.
+                // A watchdog in say() covers engines that never call.
+                if (!speaking) handler.post { finishSpeaking() }
             }
         }.onFailure { log("E", "tts", "init ${ServiceGuard.errorLabel(it)}") }
     }
@@ -95,7 +119,16 @@ class AegisService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        burstLoop = intent?.getBooleanExtra(EXTRA_BURST_LOOP, false) ?: false
+        val requestedLoop = intent?.getBooleanExtra(EXTRA_BURST_LOOP, false) ?: false
+        // One loop only: a second start (double tap, listen-once while
+        // burst-loop runs) updates the mode but never starts a parallel
+        // recogniser or resets the wake gate's cooldown.
+        if (session.state != SessionState.IDLE || pendingBurst != null) {
+            burstLoop = requestedLoop
+            log("I", "service", "duplicate start ignored state=${session.state}")
+            return START_NOT_STICKY
+        }
+        burstLoop = requestedLoop
         if (sessionStartedAt == 0L) sessionStartedAt = System.currentTimeMillis()
         log("I", "service", "start burstLoop=$burstLoop sdk=${Build.VERSION.SDK_INT}")
         // Android 14/15: mic FGS without RECORD_AUDIO already granted throws
@@ -147,6 +180,11 @@ class AegisService : Service() {
     override fun onDestroy() {
         destroyed = true
         burstLoop = false
+        session.stop()
+        avatarDebouncer.reset()
+        pendingBurst = null
+        speakingWatchdog = null
+        avatarFlush = null
         runCatching { handler.removeCallbacksAndMessages(null) }
         runCatching { speechInputOverride?.stop() }
         runCatching { voskInput?.stop() }
@@ -175,30 +213,59 @@ class AegisService : Service() {
 
     private fun startBurst() {
         if (destroyed) return
-        lastPartial = ""
-        partialWakeLogged = false
         // SpeechRecognizer must be created/used on the main thread.
         if (Looper.myLooper() != Looper.getMainLooper()) {
             handler.post { startBurst() }; return
         }
+        // The session owns the mic: refused while listening/processing/
+        // speaking or inside the echo guard. A refused start schedules
+        // nothing new — speaking-finished or the pending burst drives
+        // the loop, so loops can never multiply.
+        val generation = session.requestStartBurst(System.currentTimeMillis())
+        if (generation == null) {
+            val waitMs = session.millisUntilMicFree(System.currentTimeMillis())
+            log("I", "stt", "burst refused state=${session.state} micFreeInMs=$waitMs")
+            if (waitMs != null && waitMs > 0) {
+                if (burstLoop) {
+                    scheduleNextBurst(pauseOverrideMs = waitMs)
+                } else {
+                    // Listen-once inside the echo guard: retry once the
+                    // mic frees instead of hanging in the foreground.
+                    pendingBurst?.let { handler.removeCallbacks(it) }
+                    val retry = Runnable {
+                        pendingBurst = null
+                        startBurst()
+                    }
+                    pendingBurst = retry
+                    handler.postDelayed(retry, waitMs)
+                }
+            }
+            return
+        }
+        lastPartial = ""
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
+            session.onError(generation)
             log("E", "stt", "mic permission lost, stopping"); stopSelf(); return
         }
+        // Never two inputs at once: stop the previous burst's engine.
+        runCatching { voskInput?.stop() }; voskInput = null
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }; recognizer = null
         // Test seam: scripted transcripts/errors, no microphone needed.
         speechInputOverride?.let { fake ->
-            if (!burstLoop) runCatching { overlay?.show(AvatarMode.LISTENING) }
+            if (!burstLoop) applyAvatar(AvatarMode.LISTENING)
             runCatching {
                 fake.start(
-                    onResult = { heard ->
-                        if (heard.isNotBlank()) handleUtterance(heard)
-                        scheduleNextBurst()
-                    },
-                    onError = { error -> onSttError(error) },
+                    onResult = { heard -> handleFinal(generation, heard) },
+                    onError = { error -> onSttError(generation, error) },
+                    onPartial = { partial -> handlePartial(generation, partial) },
                 )
             }.onFailure {
                 log("E", "stt", "fake start ${ServiceGuard.errorLabel(it)}")
-                scheduleNextBurst(extraPauseMs = 3_000L)
+                if (session.onError(generation)) {
+                    scheduleNextBurst(extraPauseMs = 3_000L)
+                }
             }
             return
         }
@@ -209,39 +276,85 @@ class AegisService : Service() {
             val model = OfflineModels.forLanguage(AppSettings(this).load().languageTag)
             if (model != null) {
                 log("I", "stt", "engine=vosk-offline lang=${model.languageTag}")
-                if (!burstLoop) runCatching { overlay?.show(AvatarMode.LISTENING) }
-                val vosk = VoskSpeechInput(OfflineModelManager(this).modelDir(model)) { partial ->
-                    if (WakeGate.isAddressedOrClear(partial)) {
-                        runCatching { overlay?.show(AvatarMode.LISTENING) }
-                    }
-                }
+                if (!burstLoop) applyAvatar(AvatarMode.LISTENING)
+                val vosk = VoskSpeechInput(OfflineModelManager(this).modelDir(model))
                 voskInput = vosk
                 runCatching {
                     vosk.start(
-                        onResult = { heard ->
-                            if (heard.isNotBlank()) handleUtterance(heard)
-                            scheduleNextBurst()
-                        },
-                        onError = { error -> onSttError(error) },
+                        onResult = { heard -> handleFinal(generation, heard) },
+                        onError = { error -> onSttError(generation, error) },
+                        onPartial = { partial -> handlePartial(generation, partial) },
                     )
                 }.onFailure {
                     log("E", "stt", "vosk start ${ServiceGuard.errorLabel(it)}")
-                    scheduleNextBurst(extraPauseMs = 3_000L)
+                    if (session.onError(generation)) {
+                        scheduleNextBurst(extraPauseMs = 3_000L)
+                    }
                 }
                 return
             }
         }
         runCatching {
-            recognizer?.cancel(); recognizer?.destroy(); recognizer = null
             val created = SpeechRecognizer.createSpeechRecognizer(this)
             recognizer = created
-            created.setRecognitionListener(listener)
-            if (!burstLoop) runCatching { overlay?.show(AvatarMode.LISTENING) }
+            created.setRecognitionListener(makeListener(generation))
+            if (!burstLoop) applyAvatar(AvatarMode.LISTENING)
             created.startListening(recognizerIntent())
         }.onFailure {
             log("E", "stt", "start ${ServiceGuard.errorLabel(it)}")
             recognizer = null
-            scheduleNextBurst(extraPauseMs = 3_000L)
+            if (session.onError(generation)) {
+                scheduleNextBurst(extraPauseMs = 3_000L)
+            }
+        }
+    }
+
+    /**
+     * Partial hypothesis: remember it for salvage, and let the session
+     * decide whether it may show the listening face (first addressed
+     * partial per burst only — partial storms must not flap the face,
+     * and TTS echo partials never show it).
+     */
+    private fun handlePartial(generation: Int, partial: String) {
+        if (partial.isBlank()) return
+        if (generation == session.generation &&
+            session.state == SessionState.LISTENING) {
+            lastPartial = partial
+        }
+        if (session.onPartial(generation, partial, System.currentTimeMillis()) ==
+            PartialDecision.SHOW_LISTENING) {
+            log("I", "wake", "partial addressed")
+            applyAvatar(AvatarMode.LISTENING)
+        }
+    }
+
+    /**
+     * Final transcript for burst [generation]. Stale/duplicate finals
+     * schedule nothing; echo of AEGIS's own TTS is dropped; a real
+     * command is handled, and the next burst is scheduled only once
+     * any spoken confirmation has finished (scheduleNextBurst defers
+     * while SPEAKING, finishSpeaking reschedules).
+     */
+    private fun handleFinal(generation: Int, heard: String) {
+        lastPartial = ""
+        when (session.onFinal(generation, heard, System.currentTimeMillis())) {
+            FinalDecision.PROCESS -> {
+                consecutiveDisconnects = 0
+                if (heard.isNotBlank()) handleUtterance(heard)
+                if (session.state == SessionState.PROCESSING) {
+                    session.onProcessingDone()
+                }
+                scheduleNextBurst()
+            }
+            FinalDecision.IGNORE_ECHO -> {
+                // Own voice coming back through the mic: not a command,
+                // not a miss. Decision only in the log, never the text.
+                log("I", "wake", "ignored echo of own TTS")
+                scheduleNextBurst()
+            }
+            FinalDecision.IGNORE_STALE, FinalDecision.IGNORE_NOT_LISTENING -> {
+                log("I", "stt", "stale final ignored gen=$generation")
+            }
         }
     }
 
@@ -266,62 +379,70 @@ class AegisService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
         }
 
-    private val listener = object : RecognitionListener {
+    /** Platform recogniser listener bound to one burst generation. */
+    private fun makeListener(generation: Int) = object : RecognitionListener {
         override fun onResults(results: Bundle?) {
-            runCatching {
-                consecutiveDisconnects = 0
-                val hypotheses = results
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    .orEmpty()
-                val heard = WakeGate.bestHypothesis(hypotheses).orEmpty()
-                lastPartial = ""
-                if (heard.isNotEmpty()) handleUtterance(heard)
-            }.onFailure { log("E", "stt", "results ${ServiceGuard.errorLabel(it)}") }
-            scheduleNextBurst()
+            val heard = runCatching {
+                WakeGate.bestHypothesis(
+                    results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        .orEmpty(),
+                ).orEmpty()
+            }.getOrElse {
+                log("E", "stt", "results ${ServiceGuard.errorLabel(it)}")
+                ""
+            }
+            handleFinal(generation, heard)
         }
 
-        override fun onError(error: Int) = onSttError(error)
+        override fun onError(error: Int) = onSttError(generation, error)
 
         override fun onReadyForSpeech(params: Bundle?) {}
         override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) { runCatching { overlay?.setLevel((rmsdB / 10f).coerceIn(0f, 1f)) } }
+        override fun onRmsChanged(rmsdB: Float) {
+            // Level callbacks fire constantly; throttle so the face
+            // pulses smoothly instead of invalidating every callback,
+            // and never from a stale burst.
+            val now = System.currentTimeMillis()
+            if (generation != session.generation ||
+                session.state != SessionState.LISTENING ||
+                now - lastLevelAtMillis < LEVEL_THROTTLE_MS) return
+            lastLevelAtMillis = now
+            runCatching { overlay?.setLevel((rmsdB / 10f).coerceIn(0f, 1f)) }
+        }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
         override fun onPartialResults(partialResults: Bundle?) {
             runCatching {
-                val hypotheses = partialResults
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    .orEmpty()
-                val partial = WakeGate.bestHypothesis(hypotheses).orEmpty()
-                if (partial.isNotEmpty()) lastPartial = partial
-                // Addressed speech heard: face up immediately, so the
-                // user sees AEGIS reacted before the final result.
-                if (partial.isNotEmpty() && WakeGate.isAddressedOrClear(partial)) {
-                    runCatching { overlay?.show(AvatarMode.LISTENING) }
-                    if (!partialWakeLogged) {
-                        partialWakeLogged = true
-                        log("I", "wake", "partial addressed")
-                    }
-                }
+                val partial = WakeGate.bestHypothesis(
+                    partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        .orEmpty(),
+                ).orEmpty()
+                if (partial.isNotEmpty()) handlePartial(generation, partial)
             }
         }
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
-    private fun onSttError(error: Int) {
+    private fun onSttError(generation: Int, error: Int) {
         // Salvage: recogniser heard a usable command as a partial,
         // then errored (7 no-match / 6 speech timeout) with no final
         // result. Act on the partial instead of dropping the command.
+        // handleFinal still applies stale/echo checks to it.
         val salvage = lastPartial
         lastPartial = ""
         if ((error == ServiceGuard.ERROR_NO_MATCH ||
                 error == ServiceGuard.ERROR_SPEECH_TIMEOUT) &&
             salvage.isNotEmpty() && WakeGate.hasCommandContent(salvage)
         ) {
-            consecutiveDisconnects = 0
             log("I", "stt", "salvaged partial after error=$error")
-            handleUtterance(salvage)
-            scheduleNextBurst()
+            handleFinal(generation, salvage)
+            return
+        }
+        // Stale error from a dead burst: schedule nothing. This is
+        // what used to keep extra loops alive.
+        if (!session.onError(generation)) {
+            log("I", "stt", "stale error ignored gen=$generation error=$error")
             return
         }
         if (ServiceGuard.isFatalRecognizerError(error)) {
@@ -346,8 +467,17 @@ class AegisService : Service() {
         scheduleNextBurst(extraPauseMs = ServiceGuard.extraPauseMs(error))
     }
 
+    /**
+     * Schedule the next burst — at most one pending, ever. While TTS
+     * is speaking this defers entirely: finishSpeaking() reschedules
+     * after the echo guard, so the mic never reopens over AEGIS's own
+     * voice. Listen-once stops only after any confirmation finished.
+     */
     private fun scheduleNextBurst(extraPauseMs: Long = 0L, pauseOverrideMs: Long? = null) {
         if (destroyed) return
+        pendingBurst?.let { handler.removeCallbacks(it) }
+        pendingBurst = null
+        if (session.state == SessionState.SPEAKING) return
         if (!burstLoop) { stopSelf(); return }
         val settings = AppSettings(this).load()
         if (BurstPolicy.sessionExpired(sessionStartedAt, System.currentTimeMillis())) {
@@ -357,15 +487,98 @@ class AegisService : Service() {
         val (level, charging) = batteryState()
         if (BurstPolicy.shouldStopForBattery(level, charging, settings.batteryGuard)) {
             log("W", "battery", "low level=$level, stopping")
-            if (settings.speakConfirmations) runCatching {
-                speaker?.speak(Feedback.lowBattery(settings.commandLanguage))
+            burstLoop = false
+            if (settings.speakConfirmations) {
+                say(settings, Feedback.lowBattery(settings.commandLanguage))
             }
-            stopSelf(); return
+            if (session.state != SessionState.SPEAKING) stopSelf()
+            return
         }
-        handler.postDelayed(
-            { startBurst() },
-            pauseOverrideMs ?: (BurstPolicy.pauseAfterMisses(consecutiveMisses) + extraPauseMs),
-        )
+        val pause = pauseOverrideMs
+            ?: (BurstPolicy.pauseAfterMisses(consecutiveMisses) + extraPauseMs)
+        // Echo guard: never reopen the mic over the TTS tail.
+        val micFreeIn = session.millisUntilMicFree(System.currentTimeMillis()) ?: 0L
+        val runnable = Runnable {
+            pendingBurst = null
+            startBurst()
+        }
+        pendingBurst = runnable
+        handler.postDelayed(runnable, maxOf(pause, micFreeIn))
+    }
+
+    /**
+     * Speak [text] with the mic muted from before the first audio:
+     * the session enters SPEAKING (and remembers the line for echo
+     * suppression) before the engine is asked to speak. A watchdog
+     * finishes the utterance if the engine never reports done (or a
+     * fake output is installed in tests); the real callback and the
+     * watchdog race through the session token, only one wins.
+     */
+    private fun say(settings: com.atrz80.aegis.core.AegisSettings, text: String) {
+        if (!settings.speakConfirmations || speaker == null) return
+        val token = session.onSpeakingStarted(text, System.currentTimeMillis())
+        applyAvatar(AvatarMode.SPEAKING)
+        runCatching { speaker?.speak(text) }
+        speakingWatchdog?.let { handler.removeCallbacks(it) }
+        val watchdog = Runnable {
+            speakingWatchdog = null
+            if (session.onSpeakingFinished(token, System.currentTimeMillis())) {
+                log("W", "tts", "watchdog finished utterance")
+                afterSpeakingFinished()
+            }
+        }
+        speakingWatchdog = watchdog
+        handler.postDelayed(watchdog, VoiceSession.estimatedSpeechMs(text))
+    }
+
+    /** Real TTS onDone/onError: end the utterance if still speaking. */
+    private fun finishSpeaking() {
+        if (destroyed) return
+        if (session.onSpeakingFinished(System.currentTimeMillis())) {
+            speakingWatchdog?.let { handler.removeCallbacks(it) }
+            speakingWatchdog = null
+            afterSpeakingFinished()
+        }
+    }
+
+    private fun afterSpeakingFinished() {
+        applyAvatar(AvatarMode.IDLE)
+        // Burst-loop: next burst after pause + echo guard. Listen-once:
+        // scheduleNextBurst stops the service now that speech is done
+        // (stopping earlier used to cut the confirmation off).
+        scheduleNextBurst()
+    }
+
+    /**
+     * Stable listening indicator: avatar modes go through the
+     * debouncer, so rapid LISTENING/THINKING/SPEAKING/IDLE flips
+     * paint at most one change per dwell (SPEAKING/HIDDEN immediate).
+     */
+    private fun applyAvatar(mode: AvatarMode) {
+        val now = System.currentTimeMillis()
+        val paint = avatarDebouncer.offer(mode, now)
+        if (paint != null) {
+            paintAvatar(paint)
+            return
+        }
+        avatarFlush?.let { handler.removeCallbacks(it) }
+        val waitMs = avatarDebouncer.millisUntilFlush(now) ?: return
+        val flush = Runnable {
+            avatarFlush = null
+            avatarDebouncer.flush(System.currentTimeMillis())?.let { paintAvatar(it) }
+        }
+        avatarFlush = flush
+        handler.postDelayed(flush, waitMs)
+    }
+
+    private fun paintAvatar(mode: AvatarMode) {
+        runCatching {
+            if (mode == AvatarMode.IDLE || mode == AvatarMode.HIDDEN) {
+                overlay?.setMode(mode)
+            } else {
+                overlay?.show(mode)
+            }
+        }
     }
 
     private fun batteryState(): Pair<Int, Boolean> {
@@ -392,7 +605,7 @@ class AegisService : Service() {
                 WakeDecision.WAKE_ONLY -> {
                     consecutiveMisses = 0
                     log("I", "wake", "wake-only, follow-up window open")
-                    runCatching { overlay?.show(AvatarMode.LISTENING) }
+                    applyAvatar(AvatarMode.LISTENING)
                     return
                 }
                 else -> {
@@ -406,17 +619,14 @@ class AegisService : Service() {
         consecutiveMisses = 0
         // Invoked: face appears (overlay if granted, else nothing breaks —
         // MainActivity shows the in-app avatar) and AEGIS confirms aloud.
-        runCatching { overlay?.show(AvatarMode.THINKING) }
+        applyAvatar(AvatarMode.THINKING)
         val settings = AppSettings(this).load()
         val command = CommandParser.parse(heard, settings.commandLanguage)
         // Event only: type + language, never the transcript itself.
         log("I", "command", "type=${command.type} lang=${command.language}")
-        fun say(text: String) {
-            if (settings.speakConfirmations) {
-                runCatching { overlay?.setMode(AvatarMode.SPEAKING) }
-                runCatching { speaker?.speak(text) }
-            }
-        }
+        // say() mutes the mic (session SPEAKING) before audio starts;
+        // the next burst waits for speaking-finished + echo guard.
+        fun say(text: String) = say(settings, text)
         when (command.type) {
             CommandType.REMEMBER, CommandType.NOTE -> {
                 store?.remember(command.type.name.lowercase(), command.text)
@@ -447,9 +657,13 @@ class AegisService : Service() {
                 say(Feedback.delegated(command.language, ok))
             }
         }
-        // If TTS is unavailable the speaking callback never fires; go idle
-        // so the 20 s hide countdown still runs. Service stays latent.
-        runCatching { overlay?.setMode(AvatarMode.IDLE) }
+        // Nothing spoken (confirmations off / no speaker): go idle so
+        // the 20 s hide countdown runs. While SPEAKING, idle comes
+        // from afterSpeakingFinished — forcing it here used to flap
+        // the face SPEAKING -> IDLE -> SPEAKING for one command.
+        if (session.state == SessionState.PROCESSING) {
+            applyAvatar(AvatarMode.IDLE)
+        }
     }
 
     /**
@@ -493,6 +707,7 @@ class AegisService : Service() {
     companion object {
         const val EXTRA_BURST_LOOP = "burst_loop"
         private const val NOTIFICATION_ID = 1001
+        private const val LEVEL_THROTTLE_MS = 100L
 
         /**
          * Virtualised-test seams. Null in production. Instrumented tests

@@ -330,14 +330,16 @@ class MainActivity : Activity() {
                 val next = names[(names.indexOf(current) + 1).mod(names.size)]
                 speaker?.let { sp -> sp.updateConfig(sp.config().copy(voiceName = next)) }
                 output?.text = "Voice: $next"
-                runCatching { speaker?.speak("Aegis at your service.") }
+                runCatching { speaker?.speak("At your service.") }
             }
         })
+        // Test phrase deliberately has no wake prefix: "Aegis, ..."
+        // spoken aloud while burst-loop runs is a self-trigger.
         root.addView(Button(this).apply {
             id = R.id.aegis_test_voice
             contentDescription = "Speak a test phrase"
             text = "Test voice"
-            setOnClickListener { runCatching { speaker?.speak("Aegis at your service.") } }
+            setOnClickListener { runCatching { speaker?.speak("At your service.") } }
         })
     }
 
