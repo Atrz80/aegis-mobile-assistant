@@ -15,6 +15,7 @@ import android.widget.ScrollView
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
+import com.atrz80.aegis.R
 import com.atrz80.aegis.core.MemorySearch
 import com.atrz80.aegis.core.AvatarMode
 
@@ -36,6 +37,7 @@ class MainActivity : Activity() {
         runCatching { store = MemoryStore(this) }
         // Avatar first: TTS callback must never touch an uninitialised view.
         avatar = AegisAvatarView(this).apply {
+            id = R.id.aegis_avatar
             mode = AvatarMode.IDLE
             layoutParams = LinearLayout.LayoutParams(360, 360)
             contentDescription = "AEGIS avatar face"
@@ -52,26 +54,37 @@ class MainActivity : Activity() {
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val title = TextView(this).apply {
+            id = R.id.aegis_title
+            contentDescription = "AEGIS title"
             text = "AEGIS\nAlways-On Executive Guardian & Intelligence System"
             textSize = 20f
         }
         val listenOnce = Button(this).apply {
+            id = R.id.aegis_listen_once
+            contentDescription = "Listen once for a command"
             text = "Listen once"
             setOnClickListener { startListening(burstLoop = false) }
         }
         val burstLoop = Button(this).apply {
+            id = R.id.aegis_burst_loop
+            contentDescription = "Start burst loop listening"
             text = "Start burst-loop (say \"Aegis, ...\")"
             setOnClickListener { startListening(burstLoop = true) }
         }
         val stop = Button(this).apply {
+            id = R.id.aegis_stop
+            contentDescription = "Stop listening service"
             text = "Stop listening"
             setOnClickListener { stopService(Intent(this@MainActivity, AegisService::class.java)) }
         }
         val refresh = Button(this).apply {
+            id = R.id.aegis_refresh
+            contentDescription = "Refresh memory and tasks list"
             text = "Refresh memory & tasks"
             setOnClickListener { refresh() }
         }
         output = TextView(this).apply {
+            id = R.id.aegis_output
             contentDescription = "Memory and delegated tasks"
             accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -85,6 +98,8 @@ class MainActivity : Activity() {
         addVoiceControls(root)
         addDebugControls(root)
         root.addView(Button(this).apply {
+            id = R.id.aegis_overlay_permission
+            contentDescription = "Allow avatar over other apps"
             text = "Allow avatar over other apps (optional)"
             setOnClickListener {
                 // Special grant: only via system settings, never a popup.
@@ -98,8 +113,14 @@ class MainActivity : Activity() {
                 }.onFailure { output?.text = "Overlay settings unavailable on this device." }
             }
         })
-        root.addView(ScrollView(this@MainActivity).apply { output?.let { addView(it) } })
-        setContentView(root)
+        output?.let { root.addView(it) }
+        // Whole screen scrolls: every control stays reachable on small
+        // displays (and Espresso scrollTo can bring any of them on screen).
+        setContentView(ScrollView(this).apply {
+            id = R.id.aegis_scroll
+            contentDescription = "AEGIS main screen"
+            addView(root)
+        })
         runCatching { ReminderScheduler.rescheduleAll(this) }
         runCatching { refresh() }
     }
@@ -107,11 +128,13 @@ class MainActivity : Activity() {
     /** Local memory search (same ranking as the voice SEARCH command). */
     private fun addSearchControls(root: LinearLayout) {
         val query = EditText(this).apply {
+            id = R.id.aegis_search_query
             hint = "Search memory"
             contentDescription = "Search memory query"
         }
         root.addView(query)
         root.addView(Button(this).apply {
+            id = R.id.aegis_search_button
             text = "Search memory"
             contentDescription = "Search local memory"
             setOnClickListener {
@@ -132,6 +155,7 @@ class MainActivity : Activity() {
             "es-ES" to "Language: Spanish", "en-US" to "Language: English",
             "ja-JP" to "Language: Japanese")
         root.addView(Button(this).apply {
+            id = R.id.aegis_language
             fun label() {
                 val tag = settingsStore.load().languageTag
                 text = languages.firstOrNull { it.first == tag }?.second ?: "Language: $tag"
@@ -146,19 +170,20 @@ class MainActivity : Activity() {
                 label()
             }
         })
-        fun toggle(labelText: String, initial: Boolean, apply: (Boolean) -> Unit) {
+        fun toggle(viewId: Int, labelText: String, initial: Boolean, apply: (Boolean) -> Unit) {
             root.addView(CheckBox(this).apply {
+                id = viewId
                 text = labelText
-                contentDescription = labelText
+                contentDescription = "Toggle: $labelText"
                 isChecked = initial
                 setOnCheckedChangeListener { _, checked -> apply(checked) }
             })
         }
         val current = settingsStore.load()
-        toggle("Battery guard (stop burst-loop when low)", current.batteryGuard) {
+        toggle(R.id.aegis_battery_guard, "Battery guard (stop burst-loop when low)", current.batteryGuard) {
             settingsStore.save(settingsStore.load().copy(batteryGuard = it))
         }
-        toggle("Speak confirmations", current.speakConfirmations) {
+        toggle(R.id.aegis_speak_confirmations, "Speak confirmations", current.speakConfirmations) {
             settingsStore.save(settingsStore.load().copy(speakConfirmations = it))
         }
     }
@@ -171,6 +196,7 @@ class MainActivity : Activity() {
         val settingsStore = AppSettings(this)
         val debugLog = DebugLogStore(this)
         root.addView(CheckBox(this).apply {
+            id = R.id.aegis_debug_toggle
             text = "Debug mode (event log)"
             contentDescription = "Enable debug event log"
             isChecked = settingsStore.load().debugEnabled
@@ -180,11 +206,13 @@ class MainActivity : Activity() {
             }
         })
         root.addView(Button(this).apply {
+            id = R.id.aegis_debug_view
             text = "View debug log"
             contentDescription = "View debug log"
             setOnClickListener { output?.text = debugLog.tail() }
         })
         root.addView(Button(this).apply {
+            id = R.id.aegis_debug_share
             text = "Share / export debug log"
             contentDescription = "Share or export debug log"
             setOnClickListener {
@@ -199,6 +227,7 @@ class MainActivity : Activity() {
             }
         })
         root.addView(Button(this).apply {
+            id = R.id.aegis_debug_clear
             text = "Clear debug log"
             contentDescription = "Clear debug log"
             setOnClickListener { debugLog.clear(); output?.text = "Debug log cleared." }
@@ -208,10 +237,15 @@ class MainActivity : Activity() {
     /** Pitch/rate sliders (0.5x-2.0x), voice cycling, and a spoken test. */
     private fun addVoiceControls(root: LinearLayout) {
         val config = speaker?.config() ?: com.atrz80.aegis.core.VoiceConfig()
-        fun slider(label: String, value: Float, apply: (Float) -> Unit) {
-            root.addView(TextView(this).apply { text = label })
+        fun slider(labelId: Int, sliderId: Int, label: String, value: Float, apply: (Float) -> Unit) {
+            root.addView(TextView(this).apply {
+                id = labelId
+                contentDescription = "$label label"
+                text = label
+            })
             root.addView(SeekBar(this).apply {
-                contentDescription = label
+                id = sliderId
+                contentDescription = "$label slider"
                 max = 150 // 0..150 -> 0.50..2.00
                 progress = ((value - 0.5f) * 100).toInt().coerceIn(0, 150)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -223,13 +257,15 @@ class MainActivity : Activity() {
                 })
             })
         }
-        slider("Voice pitch", config.pitch) {
+        slider(R.id.aegis_voice_pitch_label, R.id.aegis_voice_pitch, "Voice pitch", config.pitch) {
             speaker?.let { sp -> sp.updateConfig(sp.config().copy(pitch = it)) }
         }
-        slider("Voice speed", config.rate) {
+        slider(R.id.aegis_voice_speed_label, R.id.aegis_voice_speed, "Voice speed", config.rate) {
             speaker?.let { sp -> sp.updateConfig(sp.config().copy(rate = it)) }
         }
         root.addView(Button(this).apply {
+            id = R.id.aegis_next_voice
+            contentDescription = "Cycle to next text to speech voice"
             text = "Next voice (engine permitting)"
             setOnClickListener {
                 val names = speaker?.availableVoiceNames().orEmpty()
@@ -245,6 +281,8 @@ class MainActivity : Activity() {
             }
         })
         root.addView(Button(this).apply {
+            id = R.id.aegis_test_voice
+            contentDescription = "Speak a test phrase"
             text = "Test voice"
             setOnClickListener { runCatching { speaker?.speak("Aegis at your service.") } }
         })
