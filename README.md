@@ -29,7 +29,7 @@ and delegates real tasks to an external assistant through a queue/bridge.
 
 ## The bridge problem (read this)
 
-Delegating to an external assistant (for example Muse) has no public
+Delegating to an external assistant has no public
 "send a task as the user" API. AEGIS therefore ships **bridge options**, not
 magic. See [docs/bridge-options.md](docs/bridge-options.md):
 
