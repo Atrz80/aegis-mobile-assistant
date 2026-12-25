@@ -51,4 +51,11 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          script: gradle connectedDebugAndroidTest --stacktrace
+          # Two phases: the no-mic-permission test must run on a fresh
+          # install, before any test grants RECORD_AUDIO. Revoking a
+          # granted permission from instrumentation kills the app process
+          # (and the tests with it), so it can never be reset in-suite.
+          # Each connectedDebugAndroidTest invocation reinstalls the APK.
+          script: |
+            gradle connectedDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.atrz80.aegis.VoiceWithoutMicPermissionEspressoTest
+            gradle connectedDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.notClass=com.atrz80.aegis.VoiceWithoutMicPermissionEspressoTest
