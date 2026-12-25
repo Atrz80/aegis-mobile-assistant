@@ -59,6 +59,20 @@ Details: [docs/architecture.md](docs/architecture.md) ·
 Privacy: [docs/privacy.md](docs/privacy.md) ·
 Footprint: [docs/footprint.md](docs/footprint.md)
 
+## Face & voice
+
+When invoked, an avatar face appears on screen: a shield-ring face drawn
+with plain Canvas vectors (no image assets), mouth animating while AEGIS
+speaks, ring pulsing while it listens. After **20 seconds** without
+interaction it disappears; the service stays latent, waiting for the next
+"Aegis, ...". Showing it over other apps needs the optional
+"display over other apps" grant (system settings, never a popup);
+without it the face shows in-app only and nothing else changes.
+
+The speaking voice is configurable in-app: pitch and speed sliders
+(0.5x-2.0x) and voice selection from whatever voices the device's TTS
+engine offers. AEGIS confirms commands aloud ("Stored." / "Delegated.").
+
 ## Commands understood today
 
 Deterministic prefixes only — no fake "AI understanding":
@@ -88,7 +102,7 @@ Install the APK, grant microphone permission, tap **Listen once** or
 
 ## Status
 
-Skeleton / MVP. Proven: pure-Kotlin core compiles and **32 unit +
+Skeleton / MVP. Proven: pure-Kotlin core compiles and **46 unit +
 integration tests pass** on the JVM (parser, bounded queue, bridges,
 limits, and a voice→parse→queue→bridge-file→read-back round trip);
 worst-case full queue measured at ~0.9 MB heap. See
