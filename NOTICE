@@ -1,0 +1,19 @@
+AEGIS
+Copyright (c) AEGIS contributors. Licensed under the MIT License (see LICENSE).
+
+Third-party components:
+
+* Vosk speech recognition (com.alphacephei:vosk-android) and the
+  vosk-model-small-es-0.42 / vosk-model-small-ja-0.22 models,
+  Copyright Alpha Cephei / AC Technologies LLC.
+  Licensed under the Apache License, Version 2.0.
+  https://github.com/alphacep/vosk-api
+  Models are downloaded on demand from https://alphacephei.com/vosk/models
+  and are not bundled in this repository or the APK.
+
+* JNA (net.java.dev.jna:jna), dual-licensed LGPL-2.1-or-later /
+  Apache-2.0; used here under the Apache License, Version 2.0.
+  https://github.com/java-native-access/jna
+
+Sherpa-ONNX is not bundled or downloaded by this app today; see
+docs/offline-speech.md for the documented blocker and licences.

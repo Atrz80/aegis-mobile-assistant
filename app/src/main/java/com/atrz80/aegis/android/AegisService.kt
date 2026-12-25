@@ -31,6 +31,9 @@ import com.atrz80.aegis.core.SpeechInput
 import com.atrz80.aegis.core.SpeechOutput
 import com.atrz80.aegis.core.WakeDecision
 import com.atrz80.aegis.core.WakeGate
+import com.atrz80.aegis.core.OfflineModels
+import com.atrz80.aegis.core.SpeechEngineKind
+import com.atrz80.aegis.core.SpeechEnginePolicy
 import java.time.ZoneId
 import com.atrz80.aegis.core.AegisTask
 import java.io.File
@@ -52,6 +55,7 @@ import java.io.File
 class AegisService : Service() {
 
     private var recognizer: SpeechRecognizer? = null
+    private var voskInput: VoskSpeechInput? = null
     private val handler = Handler(Looper.getMainLooper())
     private var burstLoop = false
     private var store: MemoryStore? = null
@@ -98,7 +102,8 @@ class AegisService : Service() {
         // SecurityException in startForeground(). Check first, stop cleanly.
         val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        val recognizerAvailable = speechInputOverride != null || runCatching {
+        val recognizerAvailable = speechInputOverride != null ||
+            offlineEngineKind() == SpeechEngineKind.VOSK_OFFLINE || runCatching {
             SpeechRecognizer.isRecognitionAvailable(this)
         }.getOrDefault(false)
         when (ServiceGuard.decideStart(hasMic, recognizerAvailable)) {
@@ -144,6 +149,8 @@ class AegisService : Service() {
         burstLoop = false
         runCatching { handler.removeCallbacksAndMessages(null) }
         runCatching { speechInputOverride?.stop() }
+        runCatching { voskInput?.stop() }
+        voskInput = null
         runCatching { recognizer?.cancel() }
         runCatching { recognizer?.destroy() }
         recognizer = null
@@ -153,6 +160,18 @@ class AegisService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /** Offline Vosk when its model is downloaded, else platform STT. */
+    private fun offlineEngineKind(): SpeechEngineKind {
+        val tag = AppSettings(this).load().languageTag
+        val model = OfflineModels.forLanguage(tag)
+        val installed = model != null &&
+            runCatching { OfflineModelManager(this).isInstalled(model) }.getOrDefault(false)
+        val platform = runCatching {
+            SpeechRecognizer.isRecognitionAvailable(this)
+        }.getOrDefault(false)
+        return SpeechEnginePolicy.choose(tag, installed, platform)
+    }
 
     private fun startBurst() {
         if (destroyed) return
@@ -182,6 +201,35 @@ class AegisService : Service() {
                 scheduleNextBurst(extraPauseMs = 3_000L)
             }
             return
+        }
+        // Offline first: Vosk streaming when its model was downloaded
+        // on demand; platform recogniser is the fallback (see
+        // docs/offline-speech.md). Engine kind only in the log.
+        if (offlineEngineKind() == SpeechEngineKind.VOSK_OFFLINE) {
+            val model = OfflineModels.forLanguage(AppSettings(this).load().languageTag)
+            if (model != null) {
+                log("I", "stt", "engine=vosk-offline lang=${model.languageTag}")
+                if (!burstLoop) runCatching { overlay?.show(AvatarMode.LISTENING) }
+                val vosk = VoskSpeechInput(OfflineModelManager(this).modelDir(model)) { partial ->
+                    if (WakeGate.isAddressedOrClear(partial)) {
+                        runCatching { overlay?.show(AvatarMode.LISTENING) }
+                    }
+                }
+                voskInput = vosk
+                runCatching {
+                    vosk.start(
+                        onResult = { heard ->
+                            if (heard.isNotBlank()) handleUtterance(heard)
+                            scheduleNextBurst()
+                        },
+                        onError = { error -> onSttError(error) },
+                    )
+                }.onFailure {
+                    log("E", "stt", "vosk start ${ServiceGuard.errorLabel(it)}")
+                    scheduleNextBurst(extraPauseMs = 3_000L)
+                }
+                return
+            }
         }
         runCatching {
             recognizer?.cancel(); recognizer?.destroy(); recognizer = null

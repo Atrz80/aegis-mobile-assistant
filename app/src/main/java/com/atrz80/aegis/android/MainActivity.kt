@@ -93,6 +93,7 @@ class MainActivity : Activity() {
         root.addView(title); avatar?.let { root.addView(it) }
         root.addView(listenOnce); root.addView(burstLoop)
         root.addView(stop); root.addView(refresh)
+        addOfflineModelControls(root)
         addSearchControls(root)
         addSettingsControls(root)
         addVoiceControls(root)
@@ -123,6 +124,58 @@ class MainActivity : Activity() {
         })
         runCatching { ReminderScheduler.rescheduleAll(this) }
         runCatching { refresh() }
+    }
+
+    /**
+     * Offline model download (Vosk ES/JA, on demand, ~40-50 MB).
+     * Without it the platform recogniser is the fallback.
+     */
+    private fun addOfflineModelControls(root: LinearLayout) {
+        val manager = OfflineModelManager(this)
+        root.addView(Button(this).apply {
+            id = R.id.aegis_offline_model
+            contentDescription = "Download offline speech model"
+            fun label() {
+                val tag = AppSettings(this@MainActivity).load().languageTag
+                val model = com.atrz80.aegis.core.OfflineModels.forLanguage(tag)
+                text = when {
+                    model == null -> "Offline model: none for $tag (platform STT)"
+                    manager.isInstalled(model) ->
+                        "Offline model ready (${model.languageTag}, Vosk)"
+                    else -> "Download offline model ${model.languageTag} (~${model.approxSizeMb} MB)"
+                }
+            }
+            label()
+            setOnClickListener {
+                val tag = AppSettings(this@MainActivity).load().languageTag
+                val model = com.atrz80.aegis.core.OfflineModels.forLanguage(tag)
+                if (model == null) {
+                    output?.text = "No offline model for $tag; platform STT will be used."
+                    return@setOnClickListener
+                }
+                if (manager.isInstalled(model)) { label(); return@setOnClickListener }
+                isEnabled = false
+                text = "Downloading offline model..."
+                Thread {
+                    val result = manager.download(model) { percent ->
+                        runOnUiThread {
+                            if (percent >= 0) text = "Downloading offline model... $percent%"
+                        }
+                    }
+                    runOnUiThread {
+                        isEnabled = true
+                        label()
+                        output?.text = when (result) {
+                            is OfflineModelManager.DownloadResult.Ok ->
+                                "Offline model ready. Listening now runs on-device (Vosk)."
+                            is OfflineModelManager.DownloadResult.Failed ->
+                                "Offline model download failed (${result.reason}). " +
+                                    "Platform STT remains the fallback."
+                        }
+                    }
+                }.start()
+            }
+        })
     }
 
     /** Local memory search (same ranking as the voice SEARCH command). */

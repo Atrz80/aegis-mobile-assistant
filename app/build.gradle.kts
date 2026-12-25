@@ -13,6 +13,9 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Vosk ships native libs per ABI; Pixel (arm64) + CI emulator
+        // (x86_64) only, so the APK does not carry dead ABIs.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildTypes {
         debug {
@@ -48,7 +51,12 @@ tasks.register<JacocoReport>("jacocoDebugReport") {
     })
 }
 dependencies {
-    // Runtime dependencies: NONE. Everything below is test-only.
+    // Offline speech: Vosk (Apache-2.0) streaming STT ES/JA. Models
+    // are downloaded on demand, never bundled. See NOTICE and
+    // docs/offline-speech.md. Sherpa-ONNX KWS is a documented seam
+    // until its AAR/Spanish-model licence blocker clears.
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.test:core:1.6.1")
