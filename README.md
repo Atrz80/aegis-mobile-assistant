@@ -145,3 +145,5 @@ recognizer/TTS quality, battery) — debug logs are the evidence channel.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+Offline speech (Vosk ES/JA on demand, platform STT fallback, Sherpa-ONNX KWS seam): see `docs/offline-speech.md`.
