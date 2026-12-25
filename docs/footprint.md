@@ -17,10 +17,12 @@ limit.
 | SQLite task rows | 500 rows | oldest finished pruned; QUEUED never dropped |
 | "Recent" query results | 100 rows max | `Limits.clampRecent` |
 | Bridge queue file | ~1 MB | rotates, keeps one `.1` backup |
+| Debug log | 500 entries / 256 KB | ring buffer + file rotation, one backup, events only |
+| Burst-loop session | 4 h max | auto-stop; pause backs off 1.5 s → 30 s on misses |
 
 ## Measured (JVM, core logic, 2026-12-25)
 
-- **46 unit + integration tests pass** (parser, queue, bridges, limits,
+- **55 unit + integration tests pass** (parser, queue, bridges, limits,
   avatar hide-timer/state, voice config clamping,
   voice→parse→queue→bridge-file→read-back round trip).
 - Full queue (500 tasks × 2,000 chars, the absolute worst case):
