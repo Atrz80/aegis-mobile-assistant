@@ -98,9 +98,9 @@ class ImprovementsTest {
 
     // --- Battery policy ---
     @Test fun burstBackoffAndBatteryGuard() {
-        assertEquals(1_500L, BurstPolicy.pauseAfterMisses(0))
-        assertEquals(3_000L, BurstPolicy.pauseAfterMisses(1))
-        assertEquals(30_000L, BurstPolicy.pauseAfterMisses(99))
+        assertEquals(1_000L, BurstPolicy.pauseAfterMisses(0))
+        assertEquals(2_000L, BurstPolicy.pauseAfterMisses(1))
+        assertEquals(5_000L, BurstPolicy.pauseAfterMisses(99))
         assertTrue(BurstPolicy.shouldStopForBattery(10, charging = false, guardEnabled = true))
         assertFalse(BurstPolicy.shouldStopForBattery(10, charging = true, guardEnabled = true))
         assertFalse(BurstPolicy.shouldStopForBattery(10, charging = false, guardEnabled = false))

@@ -21,15 +21,6 @@ data class ParsedCommand(
  * trailing particles (、:：) are trimmed. Stored text keeps original wording.
  */
 object CommandParser {
-    // Includes spellings Spanish recognisers emit for "Aegis" (ejis/egis);
-    // WakeGate decides whether an utterance is addressed at all, this
-    // list only strips the prefix before command parsing. Folded forms.
-    private val wakeWords = listOf(
-        "hey aegis", "ok aegis", "okay aegis", "oye aegis", "hola aegis",
-        "oye ejis", "oye egis", "ねえアエギス", "アエギス",
-        "aegis", "ejis", "egis", "aeguis", "eguis",
-    )
-
     fun fold(input: String): String =
         // Strip Latin accents; recompose so Japanese dakuten (ギ etc.)
         // survives as one char and lengths stay aligned with the original.
@@ -46,17 +37,19 @@ object CommandParser {
      */
     fun hasWakeWord(input: String): Boolean = WakeGate.hasWakePrefix(input)
 
+    /**
+     * Strip a leading wake prefix, including Spanish recogniser
+     * spellings (ejis/egis/ayis/aeguis/eguis/águis, optionally after
+     * oye/ok/hey). Delegates to [WakeGate.wakePrefixLength] so the
+     * gate and the parser can never disagree about what counts.
+     * Folded and original lengths align (accents are single chars,
+     * Japanese dakuten is recomposed in [fold]).
+     */
     fun stripWakeWord(input: String): String {
-        var text = input.trim()
-        val folded = fold(text)
-        for (wake in wakeWords) {
-            if (folded.startsWith(wake)) {
-                text = text.substring(wake.length).trim()
-                    .trimStart(',', ':', '-', '、', '：').trim()
-                break
-            }
-        }
-        return text
+        val text = input.trim()
+        val wakeLength = WakeGate.wakePrefixLength(fold(text)) ?: return text
+        return text.substring(wakeLength.coerceAtMost(text.length)).trim()
+            .trimStart(',', ':', '-', '、', '：').trim()
     }
 
     private data class Prefix(val folded: String, val type: CommandType, val language: CommandLanguage)

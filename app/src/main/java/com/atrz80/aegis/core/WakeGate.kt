@@ -13,6 +13,11 @@ package com.atrz80.aegis.core
  *    "Aegis" mentioned mid-sentence is conversation, not a command.
  *    Ambient speech without the prefix — including NOTE-shaped speech
  *    ("apunta que...", "comprar pan") — is ignored, never stored.
+ *    One deliberate exception, from a real on-device log where Spanish
+ *    STT mangled the wake word and every command died as
+ *    IGNORE_NO_WAKE: a *clear command verb* at the start
+ *    (recuerda/recuérdame/delega/busca + content) is accepted without
+ *    the wake word. NOTE verbs (apunta/nota) stay ambient-ignored.
  * 2. **Wake-only opens a follow-up window.** Saying just "Aegis" shows
  *    the listening face and accepts the next utterance without a prefix
  *    for [FOLLOW_UP_WINDOW_MS], then the window closes.
@@ -26,9 +31,10 @@ package com.atrz80.aegis.core
  * Listen-once mode bypasses the gate entirely: the user tapped a button,
  * that tap *is* the invocation, and unprefixed speech is a note there.
  *
- * Recogniser variants: Spanish STT regularly hears "Aegis" as ejis/egis.
- * Those spellings count as the wake word *at the start* only, which
- * keeps false positives rare (nobody starts ambient sentences with them).
+ * Recogniser variants: Spanish STT regularly hears "Aegis" as
+ * ejis/egis/ayis/aeguis/eguis/águis. Those spellings count as the wake
+ * word *at the start* only (optionally after oye/ok/hey), which keeps
+ * false positives rare (nobody starts ambient sentences with them).
  * Time is injected so tests need no sleeping.
  */
 enum class WakeDecision {
@@ -84,7 +90,10 @@ class WakeGate(
         val wake = wakePrefixLength(folded)
         val addressed = wake != null
         val followUp = followUpOpen(nowMillis)
-        if (!addressed && !followUp) return WakeDecision.IGNORE_NO_WAKE
+        val clearCommand = !addressed && isClearCommand(folded)
+        if (!addressed && !followUp && !clearCommand) {
+            return WakeDecision.IGNORE_NO_WAKE
+        }
 
         if (addressed && isWakeOnly(folded, wake!!)) {
             // Wake-only is an invocation, not a command: it must work
@@ -121,9 +130,70 @@ class WakeGate(
         // Optional attention words before the wake word, folded form.
         private val LEAD_INS = listOf("oye", "hola", "hey", "ok", "okay", "ねえ")
         // Wake spellings a recogniser plausibly emits, folded form.
+        // Folded forms (águis folds to aguis). Order longest-first is
+        // not required: boundaryAfter rejects partial-token matches.
         private val WAKE_SPELLINGS = listOf(
-            "aegis", "ejis", "egis", "aeguis", "eguís", "アエギス",
+            "aegis", "ejis", "egis", "ayis", "aeguis", "eguis", "aguis",
+            "アエギス",
         )
+
+        // Clear imperative command verbs (folded) accepted in burst
+        // mode without a wake word when followed by actual content.
+        // NOTE verbs (apunta/nota) are deliberately absent: ambient
+        // note-shaped speech must never be stored.
+        private val CLEAR_COMMAND_VERBS = listOf(
+            "recuerdame", "recuerda", "delega", "busca",
+        )
+
+        /**
+         * True when [folded] starts with a clear command verb followed
+         * by content ("recuerda comprar pilas", "busca el estuche").
+         * The bare verb alone is not a command.
+         */
+        fun isClearCommand(folded: String): Boolean {
+            for (verb in CLEAR_COMMAND_VERBS) {
+                if (folded.startsWith(verb) && boundaryAfter(folded, verb.length)) {
+                    val rest = folded.substring(verb.length)
+                        .trim().trim(',', ':', '-', '、', '：').trim()
+                    if (rest.isNotBlank()) return true
+                }
+            }
+            return false
+        }
+
+        /** True when [heard] is addressed (wake prefix) or a clear command. */
+        fun isAddressedOrClear(heard: String): Boolean {
+            val folded = CommandParser.fold(heard).trim()
+                .trimStart('¿', '¡', '"', '\'').trim()
+            return wakePrefixLength(folded) != null || isClearCommand(folded)
+        }
+
+        /**
+         * True when [heard] carries an actual command, not just the
+         * wake word: wake prefix + remainder, or a clear command verb.
+         * Used to salvage a partial transcript when the recogniser then
+         * errors out (error 7) instead of delivering a final result.
+         */
+        fun hasCommandContent(heard: String): Boolean {
+            val folded = CommandParser.fold(heard).trim()
+                .trimStart('¿', '¡', '"', '\'').trim()
+            if (isClearCommand(folded)) return true
+            val wake = wakePrefixLength(folded) ?: return false
+            return folded.substring(wake).trim()
+                .trim(',', ':', '-', '、', '：', '.', '。', '!', '?')
+                .isNotBlank()
+        }
+
+        /**
+         * Pick the recogniser hypothesis most likely addressed to
+         * AEGIS: the first with a wake prefix or clear command verb,
+         * else the first non-blank. Spanish STT often ranks a mangled
+         * wake word first and a usable spelling second.
+         */
+        fun bestHypothesis(hypotheses: List<String>): String? {
+            val clean = hypotheses.map { it.trim() }.filter { it.isNotEmpty() }
+            return clean.firstOrNull { isAddressedOrClear(it) } ?: clean.firstOrNull()
+        }
 
         /**
          * Length of the wake prefix in [folded] (already folded via

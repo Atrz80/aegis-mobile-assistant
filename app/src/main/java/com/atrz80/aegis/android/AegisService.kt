@@ -61,6 +61,11 @@ class AegisService : Service() {
     private var debugLog: DebugLogStore? = null
     @Volatile private var destroyed = false
     private var consecutiveMisses = 0
+    private var consecutiveDisconnects = 0
+    // Last partial transcript of the current burst, for salvage when
+    // the recogniser errors (7/6) after hearing a usable command.
+    private var lastPartial: String = ""
+    private var partialWakeLogged = false
     private var sessionStartedAt = 0L
 
     override fun onCreate() {
@@ -151,6 +156,8 @@ class AegisService : Service() {
 
     private fun startBurst() {
         if (destroyed) return
+        lastPartial = ""
+        partialWakeLogged = false
         // SpeechRecognizer must be created/used on the main thread.
         if (Looper.myLooper() != Looper.getMainLooper()) {
             handler.post { startBurst() }; return
@@ -193,8 +200,19 @@ class AegisService : Service() {
     private fun recognizerIntent(): Intent =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            // Partial results: show the listening face as soon as a
+            // wake/clear-command prefix is heard, and salvage the
+            // command if the recogniser then errors instead of
+            // delivering a final result (seen on device: error 7/11).
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // Several hypotheses: Spanish STT often ranks a mangled
+            // wake word first; WakeGate.bestHypothesis picks a usable one.
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            // Longer listen window (hints; recognisers may ignore them):
+            // tolerate pauses mid-command instead of cutting off early.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 10_000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2_500L)
             // STT locale: es-ES by default, en-US/ja-JP if selected.
             val tag = AppSettings(this@AegisService).load().languageTag
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
@@ -203,9 +221,12 @@ class AegisService : Service() {
     private val listener = object : RecognitionListener {
         override fun onResults(results: Bundle?) {
             runCatching {
-                val heard = results
+                consecutiveDisconnects = 0
+                val hypotheses = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()?.trim().orEmpty()
+                    .orEmpty()
+                val heard = WakeGate.bestHypothesis(hypotheses).orEmpty()
+                lastPartial = ""
                 if (heard.isNotEmpty()) handleUtterance(heard)
             }.onFailure { log("E", "stt", "results ${ServiceGuard.errorLabel(it)}") }
             scheduleNextBurst()
@@ -218,20 +239,66 @@ class AegisService : Service() {
         override fun onRmsChanged(rmsdB: Float) { runCatching { overlay?.setLevel((rmsdB / 10f).coerceIn(0f, 1f)) } }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
-        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onPartialResults(partialResults: Bundle?) {
+            runCatching {
+                val hypotheses = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    .orEmpty()
+                val partial = WakeGate.bestHypothesis(hypotheses).orEmpty()
+                if (partial.isNotEmpty()) lastPartial = partial
+                // Addressed speech heard: face up immediately, so the
+                // user sees AEGIS reacted before the final result.
+                if (partial.isNotEmpty() && WakeGate.isAddressedOrClear(partial)) {
+                    runCatching { overlay?.show(AvatarMode.LISTENING) }
+                    if (!partialWakeLogged) {
+                        partialWakeLogged = true
+                        log("I", "wake", "partial addressed")
+                    }
+                }
+            }
+        }
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
     private fun onSttError(error: Int) {
-        consecutiveMisses++
-        log("W", "stt", "error=$error misses=$consecutiveMisses")
+        // Salvage: recogniser heard a usable command as a partial,
+        // then errored (7 no-match / 6 speech timeout) with no final
+        // result. Act on the partial instead of dropping the command.
+        val salvage = lastPartial
+        lastPartial = ""
+        if ((error == ServiceGuard.ERROR_NO_MATCH ||
+                error == ServiceGuard.ERROR_SPEECH_TIMEOUT) &&
+            salvage.isNotEmpty() && WakeGate.hasCommandContent(salvage)
+        ) {
+            consecutiveDisconnects = 0
+            log("I", "stt", "salvaged partial after error=$error")
+            handleUtterance(salvage)
+            scheduleNextBurst()
+            return
+        }
         if (ServiceGuard.isFatalRecognizerError(error)) {
             log("E", "stt", "fatal error=$error, stopping"); stopSelf(); return
         }
+        // Error 11 (server disconnected) is transient on device:
+        // quick-retry a few times without counting it as a miss, so
+        // the loop does not back off into a long dead gap.
+        if (error == ServiceGuard.ERROR_SERVER_DISCONNECTED) {
+            consecutiveDisconnects++
+            val quick = ServiceGuard.quickRetryDelayMs(error, consecutiveDisconnects)
+            log("W", "stt", "error=$error disconnects=$consecutiveDisconnects quickRetry=${quick != null}")
+            if (quick != null) {
+                scheduleNextBurst(pauseOverrideMs = quick)
+                return
+            }
+        } else {
+            consecutiveDisconnects = 0
+        }
+        consecutiveMisses++
+        log("W", "stt", "error=$error misses=$consecutiveMisses")
         scheduleNextBurst(extraPauseMs = ServiceGuard.extraPauseMs(error))
     }
 
-    private fun scheduleNextBurst(extraPauseMs: Long = 0L) {
+    private fun scheduleNextBurst(extraPauseMs: Long = 0L, pauseOverrideMs: Long? = null) {
         if (destroyed) return
         if (!burstLoop) { stopSelf(); return }
         val settings = AppSettings(this).load()
@@ -247,7 +314,10 @@ class AegisService : Service() {
             }
             stopSelf(); return
         }
-        handler.postDelayed({ startBurst() }, BurstPolicy.pauseAfterMisses(consecutiveMisses) + extraPauseMs)
+        handler.postDelayed(
+            { startBurst() },
+            pauseOverrideMs ?: (BurstPolicy.pauseAfterMisses(consecutiveMisses) + extraPauseMs),
+        )
     }
 
     private fun batteryState(): Pair<Int, Boolean> {

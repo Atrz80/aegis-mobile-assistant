@@ -47,7 +47,6 @@ class WakeGateTest {
             "comprar ingredientes para sukiyaki",
             "apunta que falta dashi y mirin",
             "nota comprar pan",
-            "recuerda que mañana hay colegio", // addressed to a person, not AEGIS
             "¿has visto el estuche de la Nintendo?",
             "estado de tareas",
         )
@@ -104,7 +103,7 @@ class WakeGateTest {
         assertEquals(WakeDecision.WAKE_ONLY, gate.decide("oye aegis", 0L))
         assertEquals(
             WakeDecision.IGNORE_NO_WAKE,
-            gate.decide("recuerda comprar pilas", WakeGate.FOLLOW_UP_WINDOW_MS + 1),
+            gate.decide("apunta comprar pilas", WakeGate.FOLLOW_UP_WINDOW_MS + 1),
         )
     }
 
@@ -184,5 +183,123 @@ class WakeGateTest {
         output.shutdown()
         assertEquals(listOf("Guardado."), output.spoken)
         assertTrue(output.shutdownCalled)
+    }
+
+    @Test fun allSpanishPhoneticWakeVariantsAreAccepted() {
+        // Real on-device log: Spanish STT mangled "Aegis" and every
+        // command died as IGNORE_NO_WAKE. All plausible spellings at
+        // the start (optionally after oye/ok/hey) must wake AEGIS.
+        val variants = listOf(
+            "aegis, recuerda comprar pilas",
+            "ejis, recuerda comprar pilas",
+            "egis, recuerda comprar pilas",
+            "ayis, recuerda comprar pilas",
+            "aeguis, recuerda comprar pilas",
+            "eguis, recuerda comprar pilas",
+            "águis, recuerda comprar pilas",
+            "oye aegis, recuerda comprar pilas",
+            "ok aegis, recuerda comprar pilas",
+            "hey aegis, recuerda comprar pilas",
+            "oye ejis, recuerda comprar pilas",
+            "ok ayis, recuerda comprar pilas",
+            "hey águis, recuerda comprar pilas",
+        )
+        variants.forEachIndexed { i, heard ->
+            val gate = WakeGate()
+            assertEquals(heard, WakeDecision.ACCEPT, gate.decide(heard, i * 10_000L))
+            // Parser strips the variant too, so the command survives.
+            val cmd = CommandParser.parse(heard)
+            assertEquals(heard, CommandType.REMEMBER, cmd.type)
+            assertTrue(heard, cmd.text.contains("pilas"))
+        }
+        // Wake-only variants open the follow-up window as well.
+        assertEquals(WakeDecision.WAKE_ONLY, WakeGate().decide("ayis", 0L))
+        assertEquals(WakeDecision.WAKE_ONLY, WakeGate().decide("ok aegis", 0L))
+    }
+
+    @Test fun clearCommandVerbsWorkWithoutWakeWord() {
+        // Dead-assistant fix: clear imperatives are accepted in burst
+        // mode even when the wake word was mangled/dropped entirely.
+        val clear = listOf(
+            "recuerda comprar pilas" to CommandType.REMEMBER,
+            "recuerda que mañana hay colegio" to CommandType.REMEMBER,
+            "recuérdame en 1 minuto probar" to CommandType.REMIND,
+            "recuerdame llamar a mamá" to CommandType.REMIND,
+            "delega revisar mi correo" to CommandType.DELEGATE,
+            "busca el estuche de la Nintendo" to CommandType.SEARCH,
+            "busca en mi memoria la dirección" to CommandType.SEARCH,
+        )
+        clear.forEachIndexed { i, (heard, type) ->
+            val gate = WakeGate()
+            assertEquals(heard, WakeDecision.ACCEPT, gate.decide(heard, i * 10_000L))
+            assertEquals(heard, type, CommandParser.parse(heard).type)
+        }
+    }
+
+    @Test fun noteVerbsAndBareVerbsStayAmbient() {
+        val gate = WakeGate()
+        val ambient = listOf(
+            "apunta que falta dashi",
+            "nota comprar pan",
+            "recuerda", // bare verb, no content
+            "busca", // bare verb, no content
+            "delega",
+            "estado de tareas",
+            "comprar ingredientes para sukiyaki",
+        )
+        ambient.forEachIndexed { i, heard ->
+            assertEquals(
+                heard,
+                WakeDecision.IGNORE_NO_WAKE,
+                gate.decide(heard, i * 10_000L),
+            )
+        }
+    }
+
+    @Test fun clearCommandsStillRespectCooldownAndDuplicates() {
+        val gate = WakeGate()
+        assertEquals(WakeDecision.ACCEPT, gate.decide("recuerda comprar pilas", 0L))
+        assertEquals(
+            WakeDecision.IGNORE_COOLDOWN,
+            gate.decide("busca el estuche", 1_000L),
+        )
+        assertEquals(
+            WakeDecision.IGNORE_DUPLICATE,
+            gate.decide("recuerda comprar pilas", WakeGate.COOLDOWN_MS + 1),
+        )
+    }
+
+    @Test fun bestHypothesisPrefersAddressedSpelling() {
+        // Mangled wake ranked first, usable spelling second.
+        assertEquals(
+            "ejis, recuerda comprar pilas",
+            WakeGate.bestHypothesis(
+                listOf("eh, recuerda comprar pilas", "ejis, recuerda comprar pilas"),
+            ),
+        )
+        assertEquals(
+            "recuerda comprar pilas",
+            WakeGate.bestHypothesis(listOf("comprar pilas", "recuerda comprar pilas")),
+        )
+        // Nothing addressed: fall back to the top hypothesis (gate
+        // will ignore it as ambient in burst mode).
+        assertEquals(
+            "comprar pan",
+            WakeGate.bestHypothesis(listOf("comprar pan", "comprar sal")),
+        )
+        assertEquals(null, WakeGate.bestHypothesis(emptyList()))
+        assertEquals(null, WakeGate.bestHypothesis(listOf(" ", "")))
+    }
+
+    @Test fun partialSalvageNeedsRealCommandContent() {
+        assertTrue(WakeGate.hasCommandContent("ejis, recuerda comprar pilas"))
+        assertTrue(WakeGate.hasCommandContent("recuerda comprar pilas"))
+        assertTrue(WakeGate.hasCommandContent("ok aegis, busca el estuche"))
+        assertFalse(WakeGate.hasCommandContent("aegis"))
+        assertFalse(WakeGate.hasCommandContent("oye aegis"))
+        assertFalse(WakeGate.hasCommandContent("apunta comprar pan"))
+        assertFalse(WakeGate.hasCommandContent("comprar pan"))
+        assertTrue(WakeGate.isAddressedOrClear("ayis, estado de tareas"))
+        assertFalse(WakeGate.isAddressedOrClear("estado de tareas"))
     }
 }

@@ -52,4 +52,24 @@ class ServiceGuardTest {
         assertEquals("SecurityException", ServiceGuard.errorLabel(SecurityException("secret text")))
         assertEquals("unknown", ServiceGuard.errorLabel(null))
     }
+
+    @Test fun serverDisconnectedQuickRetriesThenBacksOff() {
+        // Error 11 seen repeatedly on device: retry fast a few times
+        // instead of backing off into a long dead gap, then give up
+        // to normal backoff so a dead recogniser cannot spin.
+        for (n in 1..ServiceGuard.QUICK_RETRY_LIMIT) {
+            assertEquals(
+                ServiceGuard.QUICK_RETRY_DELAY_MS,
+                ServiceGuard.quickRetryDelayMs(ServiceGuard.ERROR_SERVER_DISCONNECTED, n),
+            )
+        }
+        org.junit.Assert.assertNull(
+            ServiceGuard.quickRetryDelayMs(
+                ServiceGuard.ERROR_SERVER_DISCONNECTED,
+                ServiceGuard.QUICK_RETRY_LIMIT + 1,
+            ),
+        )
+        org.junit.Assert.assertNull(ServiceGuard.quickRetryDelayMs(ServiceGuard.ERROR_NO_MATCH, 1))
+        assertTrue(ServiceGuard.extraPauseMs(ServiceGuard.ERROR_SERVER_DISCONNECTED) > 0)
+    }
 }
