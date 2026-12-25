@@ -28,6 +28,15 @@ class VoicePhraseCorpusTest {
         // recuerda / remember
         Phrase("Aegis, recuerda que el coche está en el nivel 2", CommandType.REMEMBER, CommandLanguage.ES, "coche"),
         Phrase("oye aegis recuerda que mañana hay colegio", CommandType.REMEMBER, CommandLanguage.ES, "colegio"),
+        // Spanish STT phonetic variants of the wake word
+        Phrase("ejis, recuerda comprar pilas", CommandType.REMEMBER, CommandLanguage.ES, "pilas"),
+        Phrase("egis, busca el estuche", CommandType.SEARCH, CommandLanguage.ES, "estuche"),
+        Phrase("ayis, delega revisar el correo", CommandType.DELEGATE, CommandLanguage.ES, "correo"),
+        Phrase("aeguis, recuérdame en 1 minuto probar", CommandType.REMIND, CommandLanguage.ES, "1 minuto"),
+        Phrase("eguis, recuerda la dirección", CommandType.REMEMBER, CommandLanguage.ES, "dirección"),
+        Phrase("águis, recuerda comprar pan", CommandType.REMEMBER, CommandLanguage.ES, "pan"),
+        Phrase("ok aegis, estado de tareas", CommandType.STATUS, CommandLanguage.ES, ""),
+        Phrase("hey aegis, recuerda comprar sal", CommandType.REMEMBER, CommandLanguage.ES, "sal"),
         Phrase("recuerda comprar pilas", CommandType.REMEMBER, CommandLanguage.ES, "pilas"),
         Phrase("recuerda que la Switch está cargando", CommandType.REMEMBER, CommandLanguage.ES, "Switch"),
         // recuérdame en X / remind (accent-dropped forms included)
