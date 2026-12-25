@@ -77,11 +77,27 @@ Deterministic prefixes only — no fake "AI understanding":
 
 | You say | Result |
 |---|---|
-| `Aegis, remember that …` | stored in local memory |
-| `Aegis, note …` | stored as a note |
-| `Aegis, remind me to …` | stored as a reminder |
-| `Aegis, delegate …` | queued + dispatched via bridge |
+| `Aegis, remember that …` / `recuerda que …` / `覚えて…` | stored in local memory |
+| `Aegis, note …` / `apunta …` / `メモして…` | stored as a note |
+| `remind me to … in 10 minutes` / `recuérdame … en 2 horas` / `30分後に…` | reminder that fires a notification (inexact alarm, may slip minutes in Doze; no exact-alarm permission) |
+| `Aegis, delegate …` / `delega …` / `お願い…` | queued + dispatched via bridge, spoken result |
+| `search for …` / `busca …` / `探して…` | spoken top local-memory match |
+| `task status` / `cómo van mis tareas` / `タスクの状態` | spoken queue counts |
 | anything else (listen-once mode) | stored as a note |
+
+Speech language (STT + TTS) is selectable in-app: device default,
+Spanish, English or Japanese — subject to the device's recogniser/TTS
+voice data. Confirmations are spoken in the command's language.
+
+Battery guards: burst-loop pauses back off exponentially on empty bursts
+(1.5 s → 30 s), stops below 15% battery when not charging (toggleable),
+and auto-stops after 4 hours. Settings persist across restarts.
+
+Debug mode (off by default, in-app toggle): bounded event log
+(500 entries / 256 KB file, one rotated backup) recording events only —
+never transcripts, memory or task text, with token/email redaction.
+View it in-app, share it, or export it to the app-external folder
+(`aegis-debug.log`) so you or your assistant can read it.
 
 ## Build & run
 
@@ -100,9 +116,10 @@ Install the APK, grant microphone permission, tap **Listen once** or
 
 ## Status
 
-Skeleton / MVP. Proven: pure-Kotlin core compiles and **46 unit +
+Skeleton / MVP. Proven: pure-Kotlin core compiles and **55 unit +
 integration tests pass** on the JVM (parser, bounded queue, bridges,
-limits, and a voice→parse→queue→bridge-file→read-back round trip);
+limits, ES/EN/JA commands, reminder times, memory search, battery
+policy, debug-log bounds/redaction, and a voice→parse→queue→bridge-file→read-back round trip);
 worst-case full queue measured at ~0.9 MB heap. See
 [docs/footprint.md](docs/footprint.md). Not yet proven: Android build
 (APK) and behaviour/battery on a real device — that is the next step,
