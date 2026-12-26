@@ -72,7 +72,7 @@ import java.io.File
 class AegisService : Service() {
 
     private var recognizer: SpeechRecognizer? = null
-    private var voskInput: VoskSpeechInput? = null
+    private var voskInput: SpeechInput? = null
     private val handler = Handler(Looper.getMainLooper())
     private var burstLoop = false
     private var store: MemoryStore? = null
@@ -304,7 +304,14 @@ class AegisService : Service() {
             if (model != null) {
                 log("I", "stt", "engine=vosk-offline lang=${model.languageTag}")
                 if (!burstLoop) applyAvatar(AvatarMode.LISTENING)
-                val vosk = VoskSpeechInput(OfflineModelManager(this).modelDir(model))
+                // Burst-loop goes through the VAD duty-cycle gate so
+                // ambient noise never holds the mic/recogniser open;
+                // listen-once is user-invoked and starts directly.
+                val vosk: SpeechInput = if (burstLoop) {
+                    GatedVoskSpeechInput(this, OfflineModelManager(this).modelDir(model))
+                } else {
+                    VoskSpeechInput(OfflineModelManager(this).modelDir(model))
+                }
                 voskInput = vosk
                 runCatching {
                     vosk.start(

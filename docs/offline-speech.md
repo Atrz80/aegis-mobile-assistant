@@ -64,3 +64,15 @@ and download progress. The CI emulator gate keeps running the
 virtualised voice environment with fake STT/TTS; real Vosk quality
 on the Pixel (ES/JA), battery and RAM are device-only checks via
 the debug log (`engine=vosk-offline`).
+
+## VAD duty-cycle gate (2026-12-26)
+
+Burst-loop no longer runs Vosk open-ended. `DutyCycleVad` probes
+800 ms, closes the mic for 700 ms, and starts Vosk only after
+300 ms of consecutive speech-like frames (energy vs adaptive
+noise floor + voice-like zero-crossing rate), feeding the probe
+pre-roll. Trailing silence (800 ms) or an 8 s cap stops the
+recogniser; ambient noise gives up as a miss after 14 probes.
+Regression: `VadGateTest.ambientNoiseNeverStartsRecognizerOrKeepsMicOn`.
+Sherpa-onnx VAD/KWS remains blocked as above; this reuses the
+existing AudioRecord/Vosk components only.
