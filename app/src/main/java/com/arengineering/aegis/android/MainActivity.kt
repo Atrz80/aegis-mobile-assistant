@@ -24,7 +24,7 @@ import com.arengineering.aegis.core.LaunchPolicy
  * Avatar-first final UX: after setup, launching starts burst-loop and
  * finishes with no options screen; the floating avatar appears on the
  * wake word / clear command. This activity is only first-run setup
- * (mic, overlay grant, optional model) or settings opened by
+ * (mic, optional model) or settings opened by
  * long-pressing the avatar ([EXTRA_SETTINGS]).
  */
 class MainActivity : Activity() {
@@ -57,11 +57,9 @@ class MainActivity : Activity() {
 
         val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        val overlayGranted = runCatching { Settings.canDrawOverlays(this) }.getOrDefault(false)
         when (LaunchPolicy.decide(
             setupCompleted = AppSettings(this).setupCompleted(),
             micGranted = micGranted,
-            overlayGranted = overlayGranted,
             forceSettings = intent?.getBooleanExtra(EXTRA_SETTINGS, false) == true,
         )) {
             LaunchPolicy.Decision.START_AND_FINISH -> {
@@ -148,7 +146,7 @@ class MainActivity : Activity() {
         runCatching { refresh() }
     }
 
-    /** Minimal first-run setup: mic, overlay grant, optional model, done. */
+    /** Minimal first-run setup: mic, optional model, done. Overlay optional. */
     private fun showSetup() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(TextView(this).apply {
@@ -171,7 +169,7 @@ class MainActivity : Activity() {
         root.addView(Button(this).apply {
             id = R.id.aegis_overlay_permission
             contentDescription = "Allow avatar over other apps"
-            text = "2. Allow avatar over other apps"
+            text = "2. Avatar over other apps (optional, not needed)"
             setOnClickListener {
                 runCatching {
                     startActivity(Intent(
@@ -189,12 +187,8 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
-                val overlayOk = runCatching { Settings.canDrawOverlays(this@MainActivity) }
-                    .getOrDefault(false)
-                if (!mic || !overlayOk) {
-                    output?.text = "Still needed:" +
-                        (if (!mic) " microphone" else "") +
-                        (if (!overlayOk) " avatar-over-apps" else "")
+                if (!mic) {
+                    output?.text = "Still needed: microphone"
                     return@setOnClickListener
                 }
                 AppSettings(this@MainActivity).setSetupCompleted(true)

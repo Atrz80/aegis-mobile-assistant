@@ -13,6 +13,7 @@ import com.arengineering.aegis.core.AvatarController
 import com.arengineering.aegis.core.AvatarMode
 import com.arengineering.aegis.core.AvatarGesture
 import com.arengineering.aegis.core.AvatarPosition
+import com.arengineering.aegis.core.OverlayWindowPolicy
 import kotlin.math.abs
 
 /**
@@ -63,7 +64,11 @@ class AvatarOverlay(context: Context) {
 
     private val ticker = object : Runnable {
         override fun run() {
-            if (controller.tick(System.currentTimeMillis())) {
+            if (controller.tick(System.currentTimeMillis()) ||
+                OverlayWindowPolicy.mustRemoveWindow(controller.mode, canDrawOverlays)
+            ) {
+                // Hidden face or revoked permission: never leave a
+                // transparent window trapping touches.
                 removeView()
             } else if (view != null) {
                 handler.postDelayed(this, TICK_MS)
@@ -81,7 +86,7 @@ class AvatarOverlay(context: Context) {
             AvatarMode.IDLE -> controller.onIdle(now)
             AvatarMode.HIDDEN -> { hide(); return true }
         }
-        if (!canDrawOverlays) return false
+        if (!canDrawOverlays) { removeView(); return false }
         // Permission can be revoked between check and addView: BadToken etc.
         return runCatching {
             ensureView()
@@ -92,6 +97,9 @@ class AvatarOverlay(context: Context) {
     }
 
     fun setMode(mode: AvatarMode) {
+        if (OverlayWindowPolicy.mustRemoveWindow(mode, canDrawOverlays)) {
+            hide(); return
+        }
         // Only meaningful while showing; show() handles first appearance.
         if (view == null) {
             if (mode != AvatarMode.HIDDEN && mode != AvatarMode.IDLE) show(mode)
@@ -146,8 +154,11 @@ class AvatarOverlay(context: Context) {
 
     private fun ensureView() {
         if (view != null) return
+        // No permission (or no WindowManager): never add a window.
+        if (!canDrawOverlays || windowManager == null) return
         val density = appContext.resources.displayMetrics.density
-        val sizePx = (SIZE_DP * density).toInt()
+        // Exactly avatar-sized, never MATCH_PARENT/full-screen.
+        val sizePx = OverlayWindowPolicy.sizePx(density)
         val marginPx = (MARGIN_DP * density).toInt()
         val (screenW, screenH) = screenSizePx()
         // Restore the user's corner, re-clamped to this screen; corrupt
@@ -157,7 +168,10 @@ class AvatarOverlay(context: Context) {
             .clamped(screenW, screenH, sizePx, marginPx)
         position = start
 
-        val avatar = AegisAvatarView(appContext)
+        val avatar = AegisAvatarView(appContext).apply {
+            visibility = android.view.View.VISIBLE
+            alpha = 1f
+        }
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -168,6 +182,9 @@ class AvatarOverlay(context: Context) {
             sizePx,
             sizePx,
             type,
+            // NOT_TOUCH_MODAL: touches outside the avatar-sized
+            // window pass to the app underneath. No FLAG_NOT_TOUCHABLE:
+            // the avatar itself must stay tappable/draggable.
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT,
@@ -175,6 +192,7 @@ class AvatarOverlay(context: Context) {
             gravity = Gravity.TOP or Gravity.START
             x = start.x
             y = start.y
+            alpha = 1f // visible face, never a transparent trap
         }
         params = layoutParams
         installDrag(avatar, layoutParams, sizePx, marginPx)
@@ -259,7 +277,14 @@ class AvatarOverlay(context: Context) {
 
     private fun removeView() {
         handler.removeCallbacks(ticker)
-        view?.let { runCatching { windowManager?.removeView(it) } }
+        view?.let { v ->
+            v.visibility = android.view.View.GONE
+            v.setOnTouchListener(null)
+            // Immediate removal: a lingering hidden window must not
+            // keep intercepting touches while detach animates.
+            runCatching { windowManager?.removeViewImmediate(v) }
+                .recoverCatching { windowManager?.removeView(v) }
+        }
         view = null
         params = null
     }
@@ -270,7 +295,6 @@ class AvatarOverlay(context: Context) {
     }
 
     companion object {
-        private const val SIZE_DP = 120
         private const val MARGIN_DP = 16
         private const val DRAG_THRESHOLD_DP = 12f
         private const val TICK_MS = 500L
