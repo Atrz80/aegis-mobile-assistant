@@ -131,7 +131,11 @@ gradle wrapper --gradle-version 8.9
 ```
 
 Install the APK and complete the one-time setup (microphone,
-avatar-over-apps grant, optional offline model). After that there is
+optional offline model). The avatar-over-apps (overlay) permission
+is **optional and never required**: without it the floating avatar
+is an Android Bubble where supported, otherwise the AEGIS
+notification opens the avatar — no restricted-settings dance.
+Overlay is used only if you already granted it. After setup there is
 no options screen: launching AEGIS starts burst-loop and closes; the
 floating avatar appears when you say "Aegis, ..." (or a clear command),
 drag/snap it anywhere, tap to invoke, **long-press it for settings**,
@@ -139,6 +143,14 @@ and it hides after 20 s idle. Wake detection runs on the existing
 Vosk + WakeGate path; dedicated Sherpa-ONNX KWS remains a documented
 seam (see `docs/offline-speech.md` blocker: no Maven AAR, Spanish KWS
 model licence unverified).
+
+## Updating
+
+`applicationId` is stable (`com.arengineering.aegis`) and builds must
+keep the same signing key: a new APK then installs **over** the
+previous one, preserving data and granted permissions — no uninstall
+or re-setup needed. (Changing applicationId or signing key would
+force a fresh install; do not do either casually.)
 
 ## Status
 

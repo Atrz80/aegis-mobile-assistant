@@ -17,6 +17,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import com.arengineering.aegis.core.AvatarMode
+import com.arengineering.aegis.core.AvatarSurfacePolicy
 import com.arengineering.aegis.core.CommandParser
 import com.arengineering.aegis.core.CommandType
 import android.content.IntentFilter
@@ -617,10 +618,26 @@ class AegisService : Service() {
 
     private fun paintAvatar(mode: AvatarMode) {
         runCatching {
-            if (mode == AvatarMode.IDLE || mode == AvatarMode.HIDDEN) {
-                overlay?.setMode(mode)
-            } else {
-                overlay?.show(mode)
+            // Overlay only if already granted; otherwise Bubble /
+            // notification avatar. Never require restricted settings.
+            when (BubbleAvatar.surface(this, overlay?.canDrawOverlays == true)) {
+                AvatarSurfacePolicy.Surface.OVERLAY -> {
+                    BubbleAvatar.hide(this)
+                    if (mode == AvatarMode.HIDDEN) {
+                        // Remove the window outright: a hidden overlay
+                        // must never stay attached trapping touches.
+                        overlay?.hide()
+                    } else if (mode == AvatarMode.IDLE) {
+                        overlay?.setMode(mode)
+                    } else {
+                        overlay?.show(mode)
+                    }
+                }
+                else -> {
+                    overlay?.hide()
+                    if (mode == AvatarMode.HIDDEN) BubbleAvatar.hide(this)
+                    else BubbleAvatar.show(this, mode)
+                }
             }
         }
     }
@@ -744,6 +761,7 @@ class AegisService : Service() {
             .setContentTitle("AEGIS is listening in bursts")
             .setContentText(if (burstLoop) "Say \"Aegis, ...\" to give a command" else "Listening for one command")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentIntent(BubbleAvatar.avatarPendingIntent(this))
             .setOngoing(true)
             .build()
     }

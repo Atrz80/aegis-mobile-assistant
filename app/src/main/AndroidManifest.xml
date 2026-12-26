@@ -7,8 +7,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Reschedule local reminders after reboot (normal permission). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Optional: avatar face over other apps. User must grant it manually
-         in system settings; without it the avatar shows in-app only. -->
+    <!-- Optional only: avatar over other apps if already granted.
+         Not required: without it the avatar is an Android Bubble /
+         notification opening AvatarActivity (no restricted settings). -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <application android:label="@string/app_name" android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher" android:theme="@android:style/Theme.Material.Light">
         <activity android:name=".android.MainActivity" android:exported="true" android:launchMode="singleTop">
@@ -17,6 +18,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".android.AvatarActivity" android:exported="true"
+            android:resizeableActivity="true" android:documentLaunchMode="always"
+            android:excludeFromRecents="true" />
         <receiver android:name=".android.ReminderReceiver" android:exported="false" />
         <receiver android:name=".android.BootReceiver" android:exported="true">
             <intent-filter>

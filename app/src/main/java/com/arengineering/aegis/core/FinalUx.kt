@@ -3,7 +3,7 @@ package com.arengineering.aegis.core
 /**
  * Final UX policy (pure, unit-tested): the floating avatar is the
  * primary UI. The options screen exists only for first-run setup
- * (permissions / overlay grant / optional model download) and when
+ * (microphone / optional model download) and when
  * explicitly opened from the avatar (long-press). After setup, a
  * launcher tap starts burst-loop listening and finishes immediately;
  * the avatar appears on wake word / clear command and hides after
@@ -15,13 +15,14 @@ object LaunchPolicy {
     fun decide(
         setupCompleted: Boolean,
         micGranted: Boolean,
-        overlayGranted: Boolean,
         forceSettings: Boolean,
     ): Decision = when {
         forceSettings -> Decision.SHOW_SETTINGS
-        // Overlay is required for the avatar-first UX; without it the
-        // user would see nothing, so setup must explain/grant it.
-        !setupCompleted || !micGranted || !overlayGranted -> Decision.SHOW_SETUP
+        // Overlay (SYSTEM_ALERT_WINDOW) is OPTIONAL: sideloaded builds
+        // hit Android restricted-settings friction for it, so setup
+        // must complete without it. AvatarSurfacePolicy falls back to
+        // an Android Bubble, then to the notification.
+        !setupCompleted || !micGranted -> Decision.SHOW_SETUP
         else -> Decision.START_AND_FINISH
     }
 }
@@ -36,4 +37,16 @@ object AvatarGesture {
         durationMs >= LONG_PRESS_MS -> Kind.LONG_PRESS
         else -> Kind.TAP
     }
+}
+
+/** Where the floating avatar is shown; overlay never required. */
+object AvatarSurfacePolicy {
+    enum class Surface { OVERLAY, BUBBLE, NOTIFICATION }
+    fun decide(overlayGranted: Boolean, bubblesAllowed: Boolean): Surface = when {
+        overlayGranted -> Surface.OVERLAY
+        bubblesAllowed -> Surface.BUBBLE
+        else -> Surface.NOTIFICATION
+    }
+    /** Bubble/notification avatar only while the face is visible. */
+    fun shouldPost(mode: AvatarMode): Boolean = mode != AvatarMode.HIDDEN
 }
