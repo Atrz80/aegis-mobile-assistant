@@ -11,7 +11,10 @@ import com.arengineering.aegis.core.DownloadProgress
 import com.arengineering.aegis.core.OfflineModel
 import com.arengineering.aegis.core.SafeZipEntry
 import com.arengineering.aegis.core.SherpaKws
+import com.arengineering.aegis.core.DutyCycleVad
+import com.arengineering.aegis.core.FrameStats
 import com.arengineering.aegis.core.SpeechInput
+import com.arengineering.aegis.core.VadAction
 import com.arengineering.aegis.core.VoskResultParser
 import com.arengineering.aegis.core.WakeWordEngine
 import org.vosk.Model
@@ -186,7 +189,7 @@ class VoskSpeechInput(
         private var cached: Model? = null
 
         @Synchronized
-        private fun cachedModel(dir: File): Model {
+        internal fun cachedModel(dir: File): Model {
             val path = dir.absolutePath
             cached?.takeIf { cachedPath == path }?.let { return it }
             runCatching { cached?.close() }
@@ -243,7 +246,7 @@ class AudioRecordPipeline(
             val buffer = ByteArray(AudioConfig.FRAME_BYTES)
             runCatching { rec.startRecording() }
             while (running) {
-                val read = runCatching { rec.read(buffer, 0, buffer.size) }.getOrDefault(-1)
+                val read = runCatching { rec?.read(buffer, 0, buffer.size) ?: -1 }.getOrDefault(-1)
                 if (read <= 0) continue
                 val samples = AudioConfig.pcm16ToFloat(buffer, read)
                 runCatching { onLevel(AudioConfig.rmsLevel(samples)) }
@@ -278,4 +281,175 @@ class AudioRecordPipeline(
 object SherpaWakeEngineFactory {
     val blocker: String = SherpaKws.BLOCKER
     fun create(): WakeWordEngine? = null
+}
+
+/**
+ * Burst-loop Vosk behind [DutyCycleVad]: AudioRecord probes in
+ * short windows and is closed between them (mic indicator only in
+ * short bursts); the Vosk recogniser is created only after
+ * consecutive speech-like frames, fed the probe pre-roll so the
+ * wake word is not clipped, and stopped on trailing silence or
+ * the speech cap. Ambient noise ends as a plain miss (error 7)
+ * after [DutyCycleVad.MAX_PROBES] probes instead of holding the
+ * mic open indefinitely — the previous open-ended SpeechService
+ * behaviour the owner reported on 2026-12-26.
+ */
+class GatedVoskSpeechInput(
+    private val context: Context,
+    private val modelDir: File,
+) : SpeechInput {
+
+    @Volatile private var running = false
+    @Volatile private var delivered = false
+    private var thread: Thread? = null
+    private var recorder: AudioRecord? = null
+    private var recognizer: Recognizer? = null
+
+    override fun start(
+        onResult: (String) -> Unit,
+        onError: (Int) -> Unit,
+        onPartial: (String) -> Unit,
+    ) {
+        delivered = false
+        running = true
+        thread = Thread({
+            runCatching { loop(onResult, onError, onPartial) }
+                .onFailure { deliverError(onError) }
+        }, "aegis-vad-gated-vosk").apply { isDaemon = true; start() }
+    }
+
+    private fun loop(
+        onResult: (String) -> Unit,
+        onError: (Int) -> Unit,
+        onPartial: (String) -> Unit,
+    ) {
+        val gate = DutyCycleVad()
+        val preRoll = ArrayDeque<ByteArray>()
+        var rec: AudioRecord? = openRecorder() ?: run { deliverError(onError); return }
+        recorder = rec
+        val buffer = ByteArray(AudioConfig.FRAME_BYTES)
+        while (running && !delivered) {
+            val read = runCatching { rec?.read(buffer, 0, buffer.size) ?: -1 }.getOrDefault(-1)
+            if (read <= 0) continue
+            val frame = buffer.copyOf(read)
+            val stats = FrameStats.of(AudioConfig.pcm16ToFloat(frame, read))
+            if (gate.state == DutyCycleVad.State.PROBING) {
+                preRoll.addLast(frame)
+                while (preRoll.size > DutyCycleVad.PROBE_FRAMES) preRoll.removeFirst()
+            }
+            when (gate.feed(stats, System.currentTimeMillis())) {
+                VadAction.START_RECOGNIZER -> {
+                    val vosk = Recognizer(
+                        VoskSpeechInput.cachedModel(modelDir),
+                        AudioConfig.SAMPLE_RATE_HZ.toFloat(),
+                    )
+                    recognizer = vosk
+                    for (chunk in preRoll) feedVosk(vosk, chunk, onPartial)
+                    preRoll.clear()
+                }
+                VadAction.SLEEP_MIC -> {
+                    closeRecorder()
+                    preRoll.clear()
+                    Thread.sleep(DutyCycleVad.SLEEP_MS)
+                    if (!running) return
+                    gate.tick(System.currentTimeMillis())
+                    rec = openRecorder() ?: run { deliverError(onError); return }
+                    recorder = rec
+                }
+                VadAction.STOP_RECOGNIZER -> {
+                    val text = recognizer?.let {
+                        VoskResultParser.text(runCatching { it.finalResult }.getOrNull())
+                    }.orEmpty()
+                    cleanup()
+                    if (text.isBlank()) deliverError(onError) else deliverResult(text, onResult)
+                    return
+                }
+                VadAction.GIVE_UP -> {
+                    cleanup()
+                    deliverError(onError)
+                    return
+                }
+                else -> {
+                    recognizer?.let { vosk ->
+                        if (feedVosk(vosk, frame, onPartial)) {
+                            val text = VoskResultParser.text(
+                                runCatching { vosk.result }.getOrNull())
+                            if (text.isNotBlank()) {
+                                cleanup()
+                                deliverResult(text, onResult)
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Returns true on Vosk endpoint. */
+    private fun feedVosk(vosk: Recognizer, frame: ByteArray, onPartial: (String) -> Unit): Boolean {
+        val endpoint = runCatching { vosk.acceptWaveForm(frame, frame.size) }
+            .getOrDefault(false)
+        val partial = VoskResultParser.partial(
+            runCatching { vosk.partialResult }.getOrNull())
+        if (partial.isNotEmpty()) runCatching { onPartial(partial) }
+        return endpoint
+    }
+
+    private fun openRecorder(): AudioRecord? {
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED) return null
+        val minBuffer = AudioRecord.getMinBufferSize(
+            AudioConfig.SAMPLE_RATE_HZ,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (minBuffer <= 0) return null
+        val rec = runCatching {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                AudioConfig.SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuffer, AudioConfig.FRAME_BYTES * 4),
+            )
+        }.getOrNull() ?: return null
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { rec.release() }
+            return null
+        }
+        runCatching { rec.startRecording() }
+        return rec
+    }
+
+    private fun closeRecorder() {
+        runCatching { recorder?.stop() }
+        runCatching { recorder?.release() }
+        recorder = null
+    }
+
+    private fun cleanup() {
+        closeRecorder()
+        runCatching { recognizer?.close() }
+        recognizer = null
+    }
+
+    private fun deliverResult(text: String, onResult: (String) -> Unit) {
+        if (!delivered) { delivered = true; running = false; onResult(text) }
+    }
+
+    private fun deliverError(onError: (Int) -> Unit) {
+        if (!delivered) {
+            delivered = true; running = false
+            onError(VoskSpeechInput.ERROR_NO_MATCH)
+        }
+    }
+
+    override fun stop() {
+        running = false
+        delivered = true
+        cleanup()
+        thread?.interrupt()
+        thread = null
+    }
 }
