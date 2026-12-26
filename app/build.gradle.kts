@@ -4,10 +4,10 @@ plugins {
     jacoco
 }
 android {
-    namespace = "com.atrz80.aegis"
+    namespace = "com.arengineering.aegis"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.atrz80.aegis"
+        applicationId = "com.arengineering.aegis"
         minSdk = 29
         targetSdk = 35
         versionCode = 1

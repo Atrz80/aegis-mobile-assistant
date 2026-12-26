@@ -130,8 +130,15 @@ gradle wrapper --gradle-version 8.9
 ./gradlew assembleDebug       # debug APK
 ```
 
-Install the APK, grant microphone permission, tap **Listen once** or
-**Start burst-loop**.
+Install the APK and complete the one-time setup (microphone,
+avatar-over-apps grant, optional offline model). After that there is
+no options screen: launching AEGIS starts burst-loop and closes; the
+floating avatar appears when you say "Aegis, ..." (or a clear command),
+drag/snap it anywhere, tap to invoke, **long-press it for settings**,
+and it hides after 20 s idle. Wake detection runs on the existing
+Vosk + WakeGate path; dedicated Sherpa-ONNX KWS remains a documented
+seam (see `docs/offline-speech.md` blocker: no Maven AAR, Spanish KWS
+model licence unverified).
 
 ## Status
 
