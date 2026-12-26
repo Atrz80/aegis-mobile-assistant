@@ -246,7 +246,7 @@ class AudioRecordPipeline(
             val buffer = ByteArray(AudioConfig.FRAME_BYTES)
             runCatching { rec.startRecording() }
             while (running) {
-                val read = runCatching { rec.read(buffer, 0, buffer.size) }.getOrDefault(-1)
+                val read = runCatching { rec?.read(buffer, 0, buffer.size) ?: -1 }.getOrDefault(-1)
                 if (read <= 0) continue
                 val samples = AudioConfig.pcm16ToFloat(buffer, read)
                 runCatching { onLevel(AudioConfig.rmsLevel(samples)) }
@@ -329,7 +329,7 @@ class GatedVoskSpeechInput(
         recorder = rec
         val buffer = ByteArray(AudioConfig.FRAME_BYTES)
         while (running && !delivered) {
-            val read = runCatching { rec.read(buffer, 0, buffer.size) }.getOrDefault(-1)
+            val read = runCatching { rec?.read(buffer, 0, buffer.size) ?: -1 }.getOrDefault(-1)
             if (read <= 0) continue
             val frame = buffer.copyOf(read)
             val stats = FrameStats.of(AudioConfig.pcm16ToFloat(frame, read))
